@@ -92,9 +92,9 @@ async function touchCockpit(name, engine, size, launch = {}, realTouch = false) 
     assert.ok(layout.overflow <= 1, "Gear controls overflow: " + JSON.stringify(layout));
     assert.equal(await page.locator("#coach-detail").isHidden(), true);
     await tap("#field-coach [data-act=coach-details]");
-    assert.equal(await page.locator("#coach-detail").isVisible(), true);
+    await page.locator("#coach-detail").waitFor({ state: "visible", timeout: 5000 });
     await tap("#field-coach [data-act=coach-details]");
-    assert.equal(await page.locator("#coach-detail").isHidden(), true);
+    await page.locator("#coach-detail").waitFor({ state: "hidden", timeout: 5000 });
     const noCopy = await page.locator("#touch-engine").evaluate(el => {
       const style = getComputedStyle(el);
       return {

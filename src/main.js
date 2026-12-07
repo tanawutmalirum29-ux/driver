@@ -1106,9 +1106,16 @@ document.addEventListener("click", (e) => {
   // action is handled on pointerup; suppress its possible compatibility click.
   const now = performance.now();
   while (handledTouches.length && now - handledTouches[0].time > 750) handledTouches.shift();
-  if (e.detail && handledTouches.some(t => Math.hypot(t.x - e.clientX, t.y - e.clientY) < 28)) {
-    e.preventDefault();
-    return;
+  if (e.pointerType === "touch" || e.sourceCapabilities?.firesTouchEvents || e.detail) {
+    const match = handledTouches.findIndex(t =>
+      (e.pointerType === "touch" && e.pointerId > 0)
+        ? t.id === e.pointerId
+        : Math.hypot(t.x - e.clientX, t.y - e.clientY) < 28);
+    if (match !== -1) {
+      handledTouches.splice(match, 1);
+      e.preventDefault();
+      return;
+    }
   }
   activateButton(e.target.closest("button"));
 });
@@ -1139,7 +1146,7 @@ function releasePointer(e) {
     const r = action.bounds;
     if (e.type === "pointerup" && e.clientX >= r.left - 12 && e.clientX <= r.right + 12 &&
         e.clientY >= r.top - 12 && e.clientY <= r.bottom + 12) {
-      handledTouches.push({ x: e.clientX, y: e.clientY, time: performance.now() });
+      handledTouches.push({ id: e.pointerId, x: e.clientX, y: e.clientY, time: performance.now() });
       activateButton(action);
     }
   }
@@ -1160,8 +1167,13 @@ document.addEventListener("pointerdown", (e) => {
   const button = e.target.closest("[data-hold]");
   if (!button || e.button !== 0) {
     const action = e.target.closest("button");
-    if (e.pointerType === "touch" && e.button === 0 && action && !action.disabled &&
-        panel.contains(action) && (action.dataset.act || action.dataset.view || action.dataset.nav)) {
+    // Primary taps use native click (including accessibility and fullscreen).
+    // Handle additional fingers ourselves while another finger is steering or
+    // holding a pedal; WebKit need not synthesize a secondary-finger click.
+    if (e.pointerType === "touch" && e.button === 0 &&
+        (!e.isPrimary || pointers.size > 0 || steeringPointer !== null) &&
+        action && !action.disabled && panel.contains(action) &&
+        (action.dataset.act || action.dataset.view || action.dataset.nav)) {
       e.preventDefault();
       touchActions.set(e.pointerId, { dataset: { ...action.dataset }, bounds: action.getBoundingClientRect() });
       captureControl(e.pointerId);

@@ -87,9 +87,11 @@ export class Vehicle {
     this.brake = toward(this.brake, inputs.brake ? 1 : 0, dt * 6);
     this.gas = toward(this.gas, inputs.gas && !inputs.brake ? 1 : 0, dt * 2.6);
     const steerLimit = 0.57 / (1 + Math.abs(this.speed) * 0.034);
+    const steering =
+      inputs.steering ?? (inputs.right ? 1 : 0) - (inputs.left ? 1 : 0);
     this.steer = toward(
       this.steer,
-      ((inputs.right ? 1 : 0) - (inputs.left ? 1 : 0)) * steerLimit,
+      Math.max(-1, Math.min(1, steering)) * steerLimit,
       dt * 1.23,
     );
     const direction = this.gear === "D" ? 1 : this.gear === "R" ? -1 : 0;

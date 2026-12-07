@@ -1,5 +1,6 @@
 import { assetUrl } from "./assets.js";
 import { icon, brand } from "./icons.js";
+import { gears, gearNames } from "./vehicle.js";
 
 export const keycap = (key) => "<kbd>" + key + "</kbd>";
 const nav = (value, name, label) =>
@@ -43,7 +44,7 @@ export function mount() {
       </div>
       <div class="workspace-grid">
         <section class="screen-panel panel" id="screen-panel" aria-label="หน้าจอจำลองการขับรถ">
-          <div class="viewport" id="viewport" tabindex="0" aria-label="มุมมองภายในรถ ใช้ W S A D หรือปุ่มควบคุมบนหน้าจอ">
+          <div class="viewport" id="viewport" tabindex="0" aria-label="มุมมองจากเบาะคนขับภายในรถฝึก">
             <div class="scene-poster" id="poster"></div><canvas id="world" aria-hidden="true"></canvas><canvas id="cabin" aria-hidden="true"></canvas>
             <div class="view-header"><div class="live-chip"><span class="live-dot"></span><b>LIVE</b><i></i><span id="view-name">มุมมองคนขับ</span></div>
               <div class="view-tools"><button class="glass-btn" data-act="pause" id="screen-pause" title="พักการฝึก" aria-label="พักการฝึก">${icon("pause", 16)}</button><button class="glass-btn" data-act="fullscreen" title="เต็มหน้าจอ" aria-label="เต็มหน้าจอ">${icon("expand", 16)}</button></div>
@@ -61,7 +62,13 @@ export function mount() {
             <div class="metric pedals-metric"><div class="metric-label">${icon("pedals", 14)} แป้นเหยียบ</div>${meter("gas-fill", "คันเร่ง")}${meter("brake-fill", "เบรก")}</div>
           </div>
           <div class="field-coach" id="field-coach"></div>
-          <div class="touch-controls"><button data-hold="left" aria-label="เลี้ยวซ้าย">${icon("left")}</button><button data-hold="right" aria-label="เลี้ยวขวา">${icon("right")}</button><button class="touch-brake" data-hold="brake">เบรก</button><button class="touch-gas" data-hold="gas">คันเร่ง</button><button data-act="equipment" aria-label="อุปกรณ์ในรถ">${icon("settings")}</button></div>
+          <div class="touch-controls" aria-label="พวงมาลัยและแป้นเหยียบ">
+            <div class="wheel-control"><div class="steering-pad" id="steering-pad" role="slider" aria-label="พวงมาลัย ลากซ้ายขวาเพื่อเลี้ยว" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0" tabindex="0">
+              <div class="steering-rim" id="steering-rim" aria-hidden="true"><i class="spoke spoke-l"></i><i class="spoke spoke-r"></i><i class="spoke spoke-b"></i><i class="wheel-hub"></i><i class="wheel-stripe"></i></div>
+            </div><span>ลากเพื่อเลี้ยว</span></div>
+            <div class="drive-pedals"><button data-hold="brake" class="drive-pedal touch-brake" aria-label="เหยียบเบรก"><i aria-hidden="true"></i><b>เบรก</b></button><button data-hold="gas" class="drive-pedal touch-gas" aria-label="เหยียบคันเร่ง"><i aria-hidden="true"></i><b>คันเร่ง</b></button></div>
+          </div>
+          <div class="touch-gearbar"><div class="touch-gears" aria-label="เลือกตำแหน่งเกียร์">${gears.map((g) => '<button data-act="gear-' + g + '" aria-label="เกียร์ ' + g + " " + gearNames[g] + '">' + g + "</button>").join("")}</div><button class="brake-latch" id="brake-latch" data-act="brake-lock" aria-pressed="false">${icon("hold", 16)}<span>ค้างเบรก</span></button></div>
         </section>
         <aside class="lesson-panel panel" id="lesson-panel" aria-label="บทเรียนปัจจุบัน"></aside>
         <section class="controls-panel panel" aria-label="แผงควบคุมรถ">

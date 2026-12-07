@@ -188,3 +188,19 @@ test("reverse using mirrors, stop within the bay and secure the parked car", () 
   assert.ok(training.done);
   assert.ok(car.parking && car.gear === "P");
 });
+
+test("touch steering follows drag distance, clamps at full lock and centres on release", () => {
+  const car = new Vehicle();
+  const hold = (steering) => {
+    for (let frame = 0; frame < 60; frame++) car.tick(dt, { steering });
+  };
+  hold(-1);
+  const fullTurn = -car.steer;
+  assert.ok(fullTurn > 0);
+  hold(0.4);
+  assert.ok(Math.abs(car.steer - 0.4 * fullTurn) < 1e-7);
+  hold(1.4);
+  assert.equal(car.steer, fullTurn);
+  hold(undefined);
+  assert.equal(car.steer, 0);
+});

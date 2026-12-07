@@ -921,6 +921,7 @@ function cameraPose(camera, car, view, aspect) {
 }
 
 export function createWorld(canvas, loadManager) {
+  const touchDevice = matchMedia("(pointer: coarse)").matches;
   const renderer = new THREE.WebGLRenderer({
     canvas,
     antialias: true,
@@ -946,7 +947,8 @@ export function createWorld(canvas, loadManager) {
   sun.position.set(-53, 76, 63);
   sun.target.position.set(-5, 0, 2);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
+  const shadowSize = touchDevice ? 1024 : 2048;
+  sun.shadow.mapSize.set(shadowSize, shadowSize);
   Object.assign(sun.shadow.camera, {
     left: -94,
     right: 94,
@@ -1044,7 +1046,9 @@ export function createWorld(canvas, loadManager) {
     resize(w, h) {
       width = w;
       height = h;
-      renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.65, 1450 / w));
+      renderer.setPixelRatio(
+        Math.min(devicePixelRatio || 1, touchDevice ? 1.35 : 1.65, 1450 / w),
+      );
       renderer.setSize(w, h, false);
       zoomTarget.setSize(
         Math.min(950, w),

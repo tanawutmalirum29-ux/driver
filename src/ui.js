@@ -45,7 +45,7 @@ export function mount() {
       <div class="workspace-grid">
         <section class="screen-panel panel" id="screen-panel" aria-label="หน้าจอจำลองการขับรถ">
           <div class="viewport" id="viewport" tabindex="0" aria-label="มุมมองจากเบาะคนขับภายในรถฝึก">
-            <div class="scene-poster" id="poster"></div><canvas id="world" aria-hidden="true"></canvas><canvas id="cabin" aria-hidden="true"></canvas>
+            <div class="scene-poster" id="poster"></div><canvas id="world" aria-hidden="true"></canvas><canvas id="cabin" aria-hidden="true"></canvas><div id="startup-status" class="startup-status" role="status"><div><strong id="startup-title">กำลังเตรียมสนามฝึก</strong><p id="startup-detail">กำลังโหลดภาพและระบบจำลองรถ</p><button id="startup-retry" class="primary small" hidden>ลองโหลดใหม่</button></div></div>
             <div class="view-header"><div class="live-chip"><span class="live-dot"></span><b>LIVE</b><i></i><span id="view-name">มุมมองคนขับ</span></div>
               <div class="view-tools"><button class="glass-btn" data-act="pause" id="screen-pause" title="พักการฝึก" aria-label="พักการฝึก">${icon("pause", 16)}</button><button class="glass-btn" data-act="fullscreen" title="เต็มหน้าจอ" aria-label="เต็มหน้าจอ">${icon("expand", 16)}</button></div>
             </div>

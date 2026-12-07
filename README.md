@@ -91,3 +91,5 @@ npm run preview
 - ฟอนต์ Noto Sans Thai และ Barlow Condensed ใช้ SIL Open Font License ดูไฟล์ OFL ใน `public/assets/`
 - ไอคอนจาก Lucide ตามสัญญาอนุญาต ISC
 - ภาพห้องโดยสาร รถเก๋ง ต้นไม้ ปาล์ม และผิวอาคารสร้างสำหรับเกมนี้ด้วย ImageGen
+
+ชุด CI ตรวจการเปิดหน้าเกมจริงบน Chromium และ WebKit รวมโหมด Canvas สำรอง การเริ่มฝึก พักและฝึกต่อ ไม่ใช่เฉพาะการทดสอบฟิสิกส์ของรถ

@@ -102,7 +102,7 @@ function clearInputs() {
   for (const id of captured) {
     if (panel.hasPointerCapture?.(id)) panel.releasePointerCapture(id);
   }
-  $("[data-hold].pressed").forEach((el) => el.classList.remove("pressed"));
+  $$("[data-hold].pressed").forEach((el) => el.classList.remove("pressed"));
 }
 function holdDriveBrake() {
   if (car && ["D", "R"].includes(car.gear) && !car.parking) brakeLock = true;
@@ -1340,33 +1340,48 @@ function animate(ms) {
     lastSound = time;
   }
 }
+function withLoadTimeout(promise, label, ms = 25000) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(label + " timed out")), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+function firstFrame() {
+  world.setTarget(mode === "lesson" ? lessons[index].target : null);
+  world.setTraffic(mode === "lesson" ? training.traffic : null);
+  resize();
+  world.render(car, view, 0, true);
+  cabin.draw(car, view, 0);
+}
 async function init() {
   buildHotspots();
   resetSession();
-  const cockpitPromise = createCockpit($("#cabin"));
+  cabin = await withLoadTimeout(createCockpit($("#cabin")), "Cockpit");
   const manager = new LoadingManager();
   const loaded = new Promise((resolve) => {
     manager.onLoad = resolve;
   });
   try {
     world = createWorld($("#world"), manager);
-    await loaded;
-  } catch {
+    await withLoadTimeout(loaded, "WebGL assets");
+    firstFrame();
+    viewport.dataset.renderer = "webgl";
+  } catch (error) {
+    console.warn("DriveLab: switching to Canvas renderer", error);
+    $("#startup-detail").textContent = "กำลังเปิดโหมดแสดงผลสำรองสำหรับอุปกรณ์นี้";
     const fresh = document.createElement("canvas");
     fresh.id = "world";
     fresh.setAttribute("aria-hidden", "true");
     $("#world").replaceWith(fresh);
     const { createFallback } = await import("./fallback.js");
-    world = await createFallback(fresh);
+    world = await withLoadTimeout(createFallback(fresh), "Canvas assets");
+    firstFrame();
+    viewport.dataset.renderer = "canvas";
   }
-  cabin = await cockpitPromise;
-  world.setTarget(mode === "lesson" ? lessons[index].target : null);
-  world.setTraffic(mode === "lesson" ? training.traffic : null);
   ready = true;
-  resize();
-  world.render(car, view, 0, true);
-  cabin.draw(car, view, 0);
   viewport.classList.add("scene-ready");
+  $("#startup-status").hidden = true;
   $("#world").addEventListener("webglcontextlost", (event) => {
     event.preventDefault();
     backgroundPause();
@@ -1380,7 +1395,14 @@ async function init() {
   updateUI(true);
   requestAnimationFrame(animate);
 }
-init().catch(() => {
-  message("โหลดสนามไม่สำเร็จ กรุณารีเฟรชเพื่อโหลดอีกครั้ง", true);
+$("#startup-retry").addEventListener("click", () => location.reload());
+init().catch((error) => {
+  console.error("DriveLab startup failed", error);
+  ready = false;
+  viewport.classList.remove("scene-ready");
+  $("#startup-status").hidden = false;
+  $("#startup-title").textContent = "โหลดสนามไม่สำเร็จ";
+  $("#startup-detail").textContent = "ลองโหลดหน้าใหม่ หรือตรวจสอบการเชื่อมต่ออินเทอร์เน็ต";
+  $("#startup-retry").hidden = false;
   $("#system-status").textContent = "โหลดไม่สำเร็จ";
 });

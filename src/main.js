@@ -93,11 +93,19 @@ function inputs() {
   };
 }
 function clearInputs() {
+  const captured = [...pointers.keys()];
+  if (steeringPointer !== null) captured.push(steeringPointer);
   pressed.clear();
   pointers.clear();
   steeringPointer = null;
   touchSteering = 0;
-  $$("[data-hold].pressed").forEach((el) => el.classList.remove("pressed"));
+  for (const id of captured) {
+    if (panel.hasPointerCapture?.(id)) panel.releasePointerCapture(id);
+  }
+  $("[data-hold].pressed").forEach((el) => el.classList.remove("pressed"));
+}
+function holdDriveBrake() {
+  if (car && ["D", "R"].includes(car.gear) && !car.parking) brakeLock = true;
 }
 function message(text, global = false) {
   if (!text) return;
@@ -208,6 +216,7 @@ function pause() {
   if (phase === "running") {
     phase = "paused";
     clearInputs();
+    holdDriveBrake();
     audio.update(car, false);
     updateUI(true);
   } else if (phase === "paused") begin();
@@ -935,6 +944,7 @@ function openModal(type) {
   if (modal === type && dialog.open) return;
   clearInputs();
   if (type !== "equipment" && phase === "running") pause();
+  if (type === "equipment" && phase === "running") holdDriveBrake();
   modal = type;
   $("#dialog-inner").innerHTML =
     type === "lessons"
@@ -1200,13 +1210,13 @@ touchLayout.addEventListener("change", () => {
     "touch-layout",
     touchLayout.matches,
   );
-  clearInputs();
+  backgroundPause();
   if (car) {
     updateUI(true);
     if (modal === "guide") $("#dialog-inner").innerHTML = guideContent();
   }
 });
-window.addEventListener("orientationchange", clearInputs);
+window.addEventListener("orientationchange", backgroundPause);
 
 function buildHotspots() {
   $("#mirror-hotspots").innerHTML = Object.entries(glass)

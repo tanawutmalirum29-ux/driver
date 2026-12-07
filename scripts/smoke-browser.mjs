@@ -25,21 +25,38 @@ async function checkHeadLook(page) {
   await page.locator(".mode-switch [data-mode=lesson]").click();
   await page.waitForFunction(() => !document.querySelector("#scene-message").classList.contains("show") &&
     new DOMMatrix(getComputedStyle(document.querySelector("#seat")).transform).a === 1);
-  await page.waitForTimeout(200);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const cabin = page.locator("#cabin"), monitor = page.locator("#dash-console");
   const dashboard = await cabin.evaluateHandle(canvas => canvas.toDataURL());
   const bounds = await monitor.boundingBox();
   const box = await page.locator("#viewport").boundingBox();
   const clip = { x: box.x + box.width * 0.41, y: box.y + box.height * 0.27,
     width: box.width * 0.18, height: box.height * 0.15 };
-  const road = await page.screenshot({ clip });
-  // WebKit can finish a pointer event before compositing the next WebGL frame.
+  const sampleRoad = async () => {
+    const screenshot = await page.screenshot({ clip });
+    return page.evaluate(async encoded => {
+      const frame = new Image();
+      frame.src = "data:image/png;base64," + encoded;
+      await frame.decode();
+      const sample = document.createElement("canvas");
+      sample.width = 48;
+      sample.height = 24;
+      const ctx = sample.getContext("2d");
+      ctx.drawImage(frame, 0, 0, sample.width, sample.height);
+      return Array.from(ctx.getImageData(0, 0, sample.width, sample.height).data);
+    }, screenshot.toString("base64"));
+  };
+  const road = await sampleRoad();
+  // Ignore small rasterization differences and wait for the compositor to show the new view.
   const expectRoad = async (matches, message) => {
-    const deadline = Date.now() + 6000;
+    const deadline = Date.now() + 10000;
+    let difference;
     do {
-      if ((await page.screenshot({ clip })).equals(road) === matches) return;
+      const current = await sampleRoad();
+      difference = current.reduce((total, value, i) => total + Math.abs(value - road[i]), 0) / road.length;
+      if (matches ? difference < 3 : difference > 7) return;
     } while (Date.now() < deadline);
-    assert.fail(message);
+    assert.fail(message + " (mean pixel difference " + difference.toFixed(2) + ")");
   };
   const parked = async () => {
     assert.ok(await cabin.evaluate((canvas, initial) => canvas.toDataURL() === initial, dashboard),
@@ -56,7 +73,8 @@ async function checkHeadLook(page) {
     assert.equal(await page.locator("#look-hint").innerText(), "แตะเพื่อมองหน้า");
     await expectRoad(false, "Dragging should rotate the outside view");
     await parked();
-    await page.locator("#inspect-tools [data-view=front]").click();
+    await page.mouse.click(x, y);
+    assert.equal(await page.locator("#look-hint").innerText(), "ลากเพื่อหันมอง");
     await expectRoad(true, "Returning from a drag should restore the original road heading");
   }
   for (const key of ["j", "l"]) {

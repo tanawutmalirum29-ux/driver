@@ -1,4 +1,4 @@
-import { inBox, targets } from "./course.js";
+import { crosswalk, inBox, targets } from "./course.js";
 
 const mirrors = ["rear", "left", "right"];
 const checked = (state, views) => views.every((view) => state.seen.has(view));
@@ -8,6 +8,56 @@ const ready = { engine: true, belt: true };
 const rolling = { ...ready, gear: "D", parking: false };
 const stoppedIn = (car, target) =>
   car.stopped && car.brake > 0.65 && inBox(car.x, car.z, targets[target]);
+
+const crossingSedan = {
+  start: { x: -24, z: -44.7, yaw: Math.PI / 2 }, axis: "x", speed: 4.7, end: 23, clearAt: 6.7, movesAt: 2,
+};
+const oncomingSedan = {
+  start: { x: 2.7, z: -72, yaw: Math.PI }, axis: "z", speed: 6.1, end: 12, clearAt: -32, movesAt: 3,
+};
+
+function turningLesson(side) {
+  const right = side === "right";
+  const direction = right ? 1 : -1;
+  const label = right ? "ขวา" : "ซ้าย";
+  const target = right ? "turnRight" : "turn";
+  const signalKey = right ? "X" : "Z";
+  const signalling = car => car.signal === side && !car.hazards;
+  return {
+    title: right ? "เลี้ยวขวาให้ทางรถสวน" : "เลี้ยวซ้ายเข้าทางแยก",
+    icon: "turn", minutes: right ? 5 : 4,
+    setup: { ...rolling, z: 0 }, target, turn: side,
+    trafficRoute: right ? oncomingSedan : null,
+    intro: right
+      ? "เข้าหาป้ายหยุด รอให้รถสวนผ่านทางแยก แล้วเลี้ยวขวาเข้าช่องซ้ายของถนนปลายทาง"
+      : "ตรวจด้านซ้ายเผื่อรถสองล้อ ชะลอก่อนถึงป้ายหยุด มองทางออก แล้วเลี้ยวเข้าช่องซ้าย",
+    steps: [
+      step("ตรวจกระจกและจุดอับ" + label, right ? "M / L" : "M / J",
+        "ค้างเบรก ตรวจกระจกหลังและกระจก" + label + " เหลือบดูจุดอับด้าน" + label + " เผื่อมีรถสองล้ออยู่ข้างคัน แล้วกลับมองหน้า",
+        (c, s) => s.braking && checked(s, ["rear", side, "shoulder-" + side]) && s.view === "front"),
+      step("เปิดไฟเลี้ยว" + label + "ล่วงหน้า", signalKey,
+        "ให้สัญญาณตั้งแต่จุดเตรียมรถก่อนเคลื่อนเข้าใกล้แยก",
+        c => signalling(c) && c.gear === "D"),
+      step("ชะลอและหยุดก่อนเส้นสีขาว", "W / S",
+        "รักษาเลนซ้าย ผ่อนคันเร่งก่อนถึงป้ายหยุด แล้วเบรกให้รถนิ่งโดยหน้ารถอยู่ก่อนเส้น",
+        (c, s) => signalling(c) && s.atLine >= 1),
+      step(right ? "รอรถสวนผ่าน แล้วตรวจทางอีกครั้ง" : "ตรวจทางแยกและมองทางออกซ้าย", "J / L / K",
+        right ? "ค้างเบรกให้รถสีเงินผ่านไปก่อน มองทางซ้าย ตรวจจุดอับขวาซ้ำ แล้วมองช่องที่จะเข้าก่อนกลับมองหน้า"
+          : "ค้างเบรก มองขวาหารถตัดผ่าน ตรวจจุดอับซ้ายซ้ำ เผื่อรถสองล้อเข้ามาขณะรอ แล้วมองช่องปลายทางก่อนกลับมองหน้า",
+        (c, s) => stoppedIn(c, "line") && signalling(c) && (!right || s.crossClear) &&
+          checked(s, [right ? "road-left" : "road-right", "shoulder-" + side]) && s.view === "front"),
+      step("เลี้ยว" + label + "เข้าช่องซ้าย", right ? "D" : "A",
+        "เมื่อทางว่าง ปล่อยเบรก มองแนวช่องปลายทางแล้วค่อย ๆ หมุนพวงมาลัย" + label +
+        " แบบฝึกนี้กำหนดความเร็วในโค้งไม่เกิน 15 กม./ชม.",
+        c => c.gear === "D" && signalling(c) && c.kmh <= 15 && direction * c.x > 7 &&
+          direction * Math.sin(c.yaw) > 0.8 && Math.abs(c.z - targets[target].z) <= 2.1),
+      step("คืนพวงมาลัย ปิดไฟเลี้ยว และจอดในกรอบ", signalKey + " / S",
+        "เมื่อรถเริ่มตรง ให้ประคองพวงมาลัยกลับกึ่งกลาง ยกเลิกไฟเลี้ยว แล้วใช้เบรกเท้าหยุดในกรอบฝึก",
+        c => stoppedIn(c, target) && !c.signal && !c.hazards && Math.abs(c.steer) < 0.08 &&
+          direction * Math.sin(c.yaw) > 0.95),
+    ],
+  };
+}
 
 export const lessons = [
   {
@@ -78,52 +128,14 @@ export const lessons = [
       ),
     ],
   },
-  {
-    title: "เลี้ยวซ้ายเข้าทางแยก",
-    icon: "turn",
-    minutes: 4,
-    setup: { ...rolling, z: -15 },
-    target: "turn",
-    intro:
-      "รถอยู่ในเกียร์ D ฝึกตรวจจุดอับสายตา ให้สัญญาณ และบังคับรถเลี้ยวซ้ายเข้าช่องทาง",
-    steps: [
-      step(
-        "เช็กกระจกและจุดอับซ้าย",
-        "M / J",
-        "ค้างเบรก ตรวจทั้งกระจกหลังและกระจกซ้าย แล้วหันมองจุดอับด้านซ้าย กลับมองหน้าก่อนออกตัว",
-        (c, s) =>
-          checked(s, ["rear", "left", "shoulder-left"]) && s.view === "front",
-      ),
-      step(
-        "เปิดไฟเลี้ยวซ้าย",
-        "Z",
-        "เมื่อแน่ใจว่าปลอดภัย เปิดไฟเลี้ยวซ้ายให้สัญญาณล่วงหน้าก่อนถึงทางแยก",
-        (c) => !c.hazards && c.signal === "left" && c.z > -36,
-      ),
-      step(
-        "เลี้ยวซ้ายด้วยความเร็วต่ำ",
-        "A",
-        "เข้าใกล้แยกด้วยความเร็วต่ำกว่า 15 กม./ชม. หมุนพวงมาลัยซ้ายเมื่อถึงปากทาง แล้วค่อย ๆ คืนพวงมาลัย",
-        (c) =>
-          c.x < -7 &&
-          Math.sin(c.yaw) < -0.77 &&
-          c.kmh < 15 &&
-          !c.hazards && c.signal === "left",
-      ),
-      step(
-        "คืนไฟเลี้ยวและจอดในช่อง",
-        "Z / S",
-        "ปิดไฟเลี้ยวเมื่อรถตั้งตรงตามเลนซ้าย แล้วหยุดในกรอบสีส้มบนถนนที่เลี้ยวเข้ามา",
-        (c) => stoppedIn(c, "turn") && !c.signal && !c.hazards && Math.sin(c.yaw) < -0.85,
-      ),
-    ],
-  },
+  turningLesson("left"),
   {
     title: "หยุดและตรวจทางที่ทางแยก",
     icon: "stop",
     minutes: 3,
     setup: { ...rolling, z: -6 },
     target: "line",
+    trafficRoute: crossingSedan,
     intro:
       "หยุดก่อนเส้นที่ป้ายหยุด ให้ทางรถที่ขับตัดผ่าน แล้วตรวจซ้ายขวาก่อนขับตรงผ่านแยก",
     steps: [
@@ -245,6 +257,27 @@ export const lessons = [
         (c) => !c.engine && c.hazards && c.parking && c.gear === "P" && inBox(c.x, c.z, targets.refuge)),
     ],
   },
+  turningLesson("right"),
+  {
+    title: "ให้ทางคนข้ามทางม้าลาย",
+    icon: "eye", minutes: 3,
+    setup: { ...rolling, x: -60.5, z: 43 }, target: "crossExit", crossing: true,
+    intro: "มีคนรอข้ามถนนที่วงรอบฝั่งตะวันตก ฝึกชะลอ หยุดเว้นทางให้คนข้าม และตรวจสองฝั่งก่อนออกตัว",
+    steps: [
+      step("ชะลอและหยุดก่อนทางม้าลาย", "W / S",
+        "มองคนที่รอริมทาง ผ่อนคันเร่ง ค่อย ๆ เบรกให้หน้ารถหยุดก่อนเส้นสีขาวในช่องของเรา",
+        (c, s) => c.gear === "D" && s.atLine >= 1),
+      step("ค้างเบรกให้คนข้ามพ้นถนน", "S",
+        "สังเกตคนเดินจากซ้ายไปขวา ค้างเบรกอยู่หลังเส้นจนคนเดินถึงฝั่งตรงข้าม",
+        (c, s) => s.crossClear && stoppedIn(c, "crossWait")),
+      step("ตรวจทั้งสองฝั่งก่อนออกตัว", "J / L / K",
+        "ตรวจริมทางทั้งซ้ายและขวาอีกครั้ง เผื่อมีคนตามมา กลับมองข้างหน้าก่อนปล่อยเบรก",
+        (c, s) => stoppedIn(c, "crossWait") && checked(s, ["road-left", "road-right"]) && s.view === "front"),
+      step("ผ่านทางม้าลายแล้วจอดในกรอบฝึก", "W / S",
+        "เมื่อทางว่าง ปล่อยเบรก ขับตรงในเลนซ้ายให้พ้นทางข้าม แล้วหยุดในกรอบปลายทาง",
+        c => c.gear === "D" && stoppedIn(c, "crossExit") && Math.cos(c.yaw) > 0.95),
+    ],
+  },
 ];
 
 export class Training {
@@ -259,12 +292,18 @@ export class Training {
     this.view = "front";
     this.viewHold = 0;
     this.reverseScan = false;
-    this.traffic = index === 3 ? { x: -24, z: -44.7, yaw: Math.PI / 2 } : null;
+    this.traffic = this.lesson.trafficRoute ? { ...this.lesson.trafficRoute.start } : null;
+    this.pedestrian = this.lesson.crossing ? { x: crosswalk.startX, z: crosswalk.z } : null;
     this.crossClear = false;
     this.violation = "";
   }
   get lesson() {
     return lessons[this.index];
+  }
+  get target() {
+    if (this.lesson.turn && this.step <= 3) return "line";
+    if (this.lesson.crossing && this.step <= 2) return "crossWait";
+    return this.lesson.target;
   }
   get done() {
     return this.step >= this.lesson.steps.length;
@@ -274,11 +313,12 @@ export class Training {
       this.view = view;
       this.viewHold = 0;
     }
-    if (!mirrors.includes(view) && !view.startsWith("shoulder-")) return;
+    if (!mirrors.includes(view) && !view.startsWith("shoulder-") && !view.startsWith("road-")) return;
     this.viewHold += dt;
     // A tap through a mirror is not a meaningful observation.
     if (this.viewHold < 0.3) return;
     this.seen.add(view);
+    if (view.startsWith("shoulder-")) this.seen.add(view.replace("shoulder-", "road-"));
     if (
       this.index === 4 &&
       this.step === 2 &&
@@ -289,14 +329,45 @@ export class Training {
   }
   tick(dt, car, inputs, view) {
     if (this.done || this.violation) return false;
-    if (this.traffic && this.step >= 2) {
-      this.traffic.x = Math.min(23, this.traffic.x + dt * 4.7);
-      if (!this.crossClear && this.traffic.x >= 6.7) {
+    const { trafficRoute, turn, crossing } = this.lesson;
+    if (trafficRoute && this.step >= trafficRoute.movesAt) {
+      const axis = trafficRoute.axis;
+      this.traffic[axis] = Math.min(trafficRoute.end, this.traffic[axis] + dt * trafficRoute.speed);
+      if (!this.crossClear && this.traffic[axis] >= trafficRoute.clearAt) {
         this.crossClear = true;
         this.seen.clear();
         this.viewHold = 0;
       }
     }
+    if (crossing && this.step >= 1) {
+      this.pedestrian.x = Math.min(crosswalk.endX, this.pedestrian.x + dt * 1.45);
+      this.crossClear = this.pedestrian.x >= crosswalk.endX;
+    }
+    const frontZ = car.z - 2.17 * Math.cos(car.yaw);
+    if (turn) {
+      const direction = turn === "left" ? -1 : 1;
+      if (this.step <= 1 && car.z < -12) {
+        this.violation = "รถเข้าใกล้แยกก่อนเตรียมเลี้ยว ลองตรวจกระจกและให้สัญญาณตั้งแต่จุดเริ่ม";
+      } else if (this.step <= 3 && frontZ < -35.92) {
+        this.violation = this.step < 3 ? "หน้ารถข้ามเส้นหยุดแล้ว ลองผ่อนคันเร่งและเบรกให้เร็วขึ้น"
+          : "รถออกจากจุดหยุดก่อนตรวจทางครบ ค้างเบรกให้ทางว่างแล้วตรวจซ้ายขวาอีกครั้ง";
+      } else if (this.step === 4 && car.kmh > 15 && frontZ < -35.9) {
+        this.violation = "เข้าโค้งเร็วเกินเป้าของแบบฝึก ลองลดความเร็วก่อนเริ่มหมุนพวงมาลัย";
+      } else if (this.step >= 4 && (direction * car.x < -7 ||
+          (direction * car.x > 9 && direction * (car.z + 42) > 0))) {
+        this.violation = "รถเข้าผิดช่อง ลองมองช่องซ้ายของถนนปลายทางก่อนเริ่มเลี้ยว";
+      } else if (this.step >= 4 && (car.z < -50 || direction * (car.x - targets[this.lesson.target].x) > targets[this.lesson.target].w / 2 + 1)) {
+        this.violation = "รถเลยช่องจอดของบทเลี้ยวแล้ว ลองตามแนวโค้งเข้าหากรอบปลายทาง";
+      }
+    }
+    if (crossing && this.step <= 2 && frontZ < crosswalk.stopZ) {
+      this.violation = this.step === 0 ? "หน้ารถข้ามเส้นแล้ว ลองเริ่มเบรกตั้งแต่เห็นทางม้าลาย"
+        : "รถออกก่อนคนข้ามพ้นหรือตรวจทางครบ ลองค้างเบรกหลังเส้นจนพร้อม";
+    }
+    if (crossing && this.step === 3 && car.z < targets.crossExit.z - targets.crossExit.d / 2) {
+      this.violation = "รถเลยกรอบหลังทางข้ามแล้ว ลองเริ่มเบรกหลังรถพ้นทางม้าลาย";
+    }
+    if (this.violation) return false;
     if (this.index === 3 && this.step < 3 && car.z - 2.17 < -35.92) {
       this.violation =
         this.step < 2
@@ -317,9 +388,10 @@ export class Training {
     }
     this.braking = inputs.brake;
     this.hold = inputs.brake && car.brake > 0.6 ? this.hold + dt : 0;
-    this.atLine = stoppedIn(car, "line") ? this.atLine + dt : 0;
+    this.atLine = stoppedIn(car, crossing ? "crossWait" : "line") ? this.atLine + dt : 0;
     this.observe(view, car, dt);
-    if (this.index === 3 && this.step === 2 && !stoppedIn(car, "line")) {
+    const scanningAtLine = (this.index === 3 && this.step === 2) || (turn && this.step === 3) || (crossing && this.step === 2);
+    if (scanningAtLine && !stoppedIn(car, crossing ? "crossWait" : "line")) {
       this.seen.clear();
       this.viewHold = 0;
     }

@@ -114,34 +114,65 @@ test("drive forward and stop in the marked zone using pedal inputs", () => {
   assert.ok(car.stopped);
 });
 
-test("signal, steer around the left corner and finish in the receiving lane", () => {
-  const { car, training, scan, tick, until, wait } = session(2);
-  scan(["rear", "left", "shoulder-left"]);
+function stopForTurn(side) {
+  const drive = session(side === "left" ? 2 : 7);
+  const { car, training, scan, tick, until, wait } = drive;
+  scan(["rear", side, "shoulder-" + side]);
   assert.equal(training.step, 1);
-  car.signal = "left";
+  car.signal = side;
   tick({ brake: true });
   assert.equal(training.step, 2);
-  until(
-    () => car.z <= -34.2,
-    () => ({ gas: car.kmh < 9.2 }),
-  );
-  until(
-    () => car.yaw <= -Math.PI / 2 + 0.12,
-    () => ({ gas: car.kmh < 9.2, left: true }),
-  );
-  until(
-    () => car.x < -25.8,
-    () => {
-      const desired = -Math.PI / 2 + (targets.turn.z - car.z) * -0.19;
-      const error = desired - car.yaw;
-      return { gas: car.kmh < 9.0, left: error < -0.04, right: error > 0.04 };
-    },
-  );
+  until(() => car.z <= -31.6, () => ({ gas: car.kmh < 9.2 }));
+  wait(1.7, { brake: true });
   assert.equal(training.step, 3);
-  car.signal = "";
-  wait(2, { brake: true });
-  assert.ok(training.done);
-  assert.ok(car.stopped);
+  assert.equal(training.target, "line");
+  return drive;
+}
+
+for (const side of ["left", "right"]) {
+  test("stop, scan, turn " + side + " and straighten in the receiving lane", () => {
+    const { car, training, scan, tick, until, wait } = stopForTurn(side);
+    const direction = side === "left" ? -1 : 1;
+    if (side === "right") {
+      scan(["road-left", "road-right"]);
+      assert.equal(training.step, 3);
+      const approachZ = training.traffic.z;
+      until(() => training.crossClear, { brake: true });
+      assert.ok(training.traffic.z > approachZ);
+      assert.equal(training.seen.size, 0);
+    }
+    scan([side === "left" ? "road-right" : "road-left"]);
+    assert.equal(training.step, 3);
+    scan(["shoulder-" + side]);
+    assert.equal(training.step, 4);
+    const goal = targets[training.target];
+    until(() => car.z <= (side === "left" ? -34.2 : -39.6), () => ({ gas: car.kmh < 9.2 }));
+    until(() => direction * car.yaw >= Math.PI / 2 - 0.12, () => ({ gas: car.kmh < 9.2, [side]: true }));
+    until(() => direction * (car.x - goal.x) > -2.1, () => {
+      const desired = direction * (Math.PI / 2 + (goal.z - car.z) * 0.19);
+      const error = desired - car.yaw;
+      return { gas: car.kmh < 9, left: error < -0.04, right: error > 0.04 };
+    });
+    assert.equal(training.step, 5);
+    wait(1.5, { brake: true });
+    assert.equal(training.done, false, "cancel the indicator before finishing");
+    car.signal = "";
+    tick({ brake: true });
+    assert.ok(training.done && car.stopped);
+    assert.ok(Math.abs(car.steer) < 0.08);
+  });
+}
+
+test("turning across an oncoming car or running the stop sign requires a retry", () => {
+  const early = stopForTurn("right");
+  early.until(() => Boolean(early.training.violation), { gas: true });
+  assert.equal(early.training.crossClear, false);
+  const left = session(2);
+  left.scan(["rear", "left", "shoulder-left"]);
+  left.car.signal = "left";
+  left.tick({ brake: true });
+  left.until(() => Boolean(left.training.violation), { gas: true });
+  assert.equal(left.training.step, 2);
 });
 
 test("stop at the line, yield to a crossing sedan and inspect again before crossing", () => {
@@ -283,4 +314,34 @@ test("breakdown exercise requires a stop in the refuge, hazards and secure parki
   car.hazards = true;
   tick();
   assert.ok(training.done);
+});
+
+test("yield to a moving pedestrian, rescan both sides and stop beyond the crossing", () => {
+  const { car, training, until, wait, scan } = session(8);
+  until(() => car.z <= 19.6, () => ({ gas: car.kmh < 8 }));
+  wait(1.7, { brake: true });
+  assert.equal(training.target, "crossWait");
+  assert.equal(training.step, 1);
+  const start = training.pedestrian.x;
+  scan(["shoulder-left", "shoulder-right"]);
+  assert.ok(training.pedestrian.x > start && !training.crossClear);
+  until(() => training.step === 2, { brake: true });
+  assert.equal(training.seen.size, 0);
+  scan(["road-right"]);
+  assert.equal(training.step, 2);
+  scan(["road-left"]);
+  assert.equal(training.step, 3);
+  assert.equal(training.target, "crossExit");
+  until(() => car.z < 0.9, () => ({ gas: car.kmh < 8 }));
+  wait(1, { brake: true });
+  assert.ok(training.done);
+});
+
+test("creeping onto the crossing while the pedestrian is in the road fails", () => {
+  const { car, training, until, wait } = session(8);
+  until(() => car.z <= 19.6, () => ({ gas: car.kmh < 8 }));
+  wait(1.7, { brake: true });
+  until(() => Boolean(training.violation), { gas: true });
+  assert.equal(training.crossClear, false);
+  assert.equal(training.done, false);
 });

@@ -5,9 +5,10 @@ import { icon } from "./icons.js";
 import { mount, keycap, tool } from "./ui.js";
 import { Vehicle, gears, gearNames, maxRoadSteer, steeringRatio, flashOn } from "./vehicle.js";
 import { Training, lessons } from "./lessons.js";
-import { targets } from "./course.js";
+import { inBox, targets } from "./course.js";
 import { createWorld } from "./world.js";
-import { glass, screen, cabinY, clamp, seatFrame } from "./cabin-layout.js";
+import { glass, screen, cabinY, clamp, seatFrame, isCloseup, glanceDirections,
+  headYawLimit, headPitchLimit, observedDirection } from "./cabin-layout.js";
 import { createCockpit, viewNames, mirrorViews } from "./cockpit.js";
 import { CarAudio } from "./audio.js";
 
@@ -63,6 +64,7 @@ const pressed = new Set(),
 const handledTouches = [];
 const touchPointers = new Map();
 const look = { x: 0, y: 0 };
+const eyes = { yaw: 0, pitch: 0 };
 const frame = { x: 0, y: 0, scale: 1 };
 let targetFrame = { ...frame };
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -160,13 +162,14 @@ function resetSession(newMode = mode, newIndex = index) {
   );
   training = new Training(index);
   view = "front";
-  look.x = look.y = 0;
+  look.x = look.y = eyes.yaw = eyes.pitch = 0;
+  targetFrame = seatFrame(view);
   dirty = true;
   lessonKey = "";
   poseKey = "";
   cabinKey = "";
-  world?.setTarget(mode === "lesson" ? lessons[index].target : null);
-  world?.setTraffic(mode === "lesson" ? training.traffic : null);
+  world?.setTarget(mode === "lesson" ? training.target : null);
+  world?.setTraffic(mode === "lesson" ? training.traffic : null, mode === "lesson" ? training.pedestrian : null);
   $("#scene-message").classList.remove("show");
   updateView();
   updateUI(true);
@@ -175,18 +178,18 @@ function resetSession(newMode = mode, newIndex = index) {
 function setView(next) {
   if (!Object.hasOwn(viewNames, next)) return;
   headDrag = null;
-  look.x = look.y = 0;
+  look.x = glanceDirections[next] ?? 0;
+  look.y = 0;
+  targetFrame = seatFrame(next);
   viewport.classList.remove("looking");
   view = next;
   dirty = true;
-  if (ready && phase === "running" && mode === "lesson") training.observe(view, car);
   updateView();
   updateUI(true);
 }
 function updateView() {
-  const focused = view !== "front";
+  const focused = isCloseup(view);
   const panned = !focused && (look.x !== 0 || look.y !== 0);
-  targetFrame = seatFrame(view, look);
   viewport.dataset.view = view;
   $("#view-name").textContent = viewNames[view];
   $("#look-hint").textContent = focused ? "แตะภาพเพื่อกลับ" : panned ? "แตะเพื่อมองหน้า" : car.gear === "R" ? "แตะจอกลางดูกล้องถอย" : "ลากเพื่อหันมอง";
@@ -304,6 +307,34 @@ function scanAction(wanted) {
   if (!next) return ["กลับมองทางข้างหน้า", "view-front", "eye"];
   return [viewNames[next], "view-" + next, "mirror"];
 }
+function nearStopTarget() {
+  const goal = targets[training.target];
+  return goal && Math.hypot(car.x - goal.x, car.z - goal.z) < Math.max(4, car.speed ** 2 / 7 + car.kmh * 0.12);
+}
+function approachStopAction() {
+  const goal = targets[training.target];
+  if (brakeLock && !inBox(car.x, car.z, goal)) return ["ปล่อยเบรกให้รถคืบ", "brake-lock", "hold"];
+  return nearStopTarget() ? ["เบรกเมื่อถึงกรอบ", "brake", "down", true] : ["แตะคันเร่งสั้น ๆ", "gas", "up", true];
+}
+function turnAction(side) {
+  const s = training.step, label = side === "left" ? "ซ้าย" : "ขวา";
+  if (s === 0) return inputs().brake ? scanAction(["rear", side, "shoulder-" + side]) : ["ค้างเบรกก่อนตรวจทาง", "brake-lock", "hold"];
+  if (car.hazards) return ["ปิดไฟฉุกเฉิน", "hazards", "hazard"];
+  if (s < 5 && car.signal !== side) return ["เปิดไฟเลี้ยว" + label, "signal-" + side, side];
+  if (s <= 2) return approachStopAction();
+  if (s === 3) {
+    if (!inputs().brake) return ["ค้างเบรกเพื่อตรวจทาง", "brake-lock", "hold"];
+    if (training.traffic && !training.crossClear) return ["มองรถสวนทาง", "view-front", "eye"];
+    return scanAction(side === "left" ? ["road-right", "shoulder-left"] : ["road-left", "shoulder-right"]);
+  }
+  if (s === 4) {
+    if (brakeLock) return ["ปล่อยเบรกให้รถคืบ", "brake-lock", "hold"];
+    if (car.z > (side === "left" ? -34 : -39)) return ["คืบเข้าหาจุดเลี้ยว", "gas", "up", true];
+    return ["หมุนพวงมาลัย" + label, side, "turn", true];
+  }
+  if (car.signal) return ["ปิดไฟเลี้ยวเมื่อรถตั้งตรง", "signal-" + car.signal, side];
+  return approachStopAction();
+}
 function currentAction() {
   const s = training.step,
     braking = inputs().brake;
@@ -330,16 +361,11 @@ function currentAction() {
         : ["กดคันเร่งค้าง", "gas", "up", true];
     return ["กดเบรกเพื่อหยุดรถ", "brake", "down", true];
   }
-  if (index === 2) {
-    if (s === 0) return scanAction(["rear", "left", "shoulder-left"]);
-    if (s === 1) return ["เปิดไฟเลี้ยวซ้าย", "signal-left", "left"];
-    if (s === 2)
-      return brakeLock
-        ? ["ปล่อยเบรกเท้า", "brake-lock", "hold"]
-        : ["กดค้างเพื่อเลี้ยวซ้าย", "left", "turn", true];
-    return car.signal
-      ? ["ปิดไฟเลี้ยว", "signal-left", "left"]
-      : ["กดเบรกเพื่อหยุดรถ", "brake", "down", true];
+  if (training.lesson.turn) return turnAction(training.lesson.turn);
+  if (training.lesson.crossing) {
+    if (s === 0 || s === 3) return approachStopAction();
+    if (!braking) return ["ค้างเบรกให้คนข้าม", "brake-lock", "hold"];
+    return s === 1 ? ["มองคนข้ามทาง", "view-front", "eye"] : scanAction(["road-left", "road-right"]);
   }
   if (index === 3) {
     if (s === 0 || s === 3)
@@ -471,6 +497,8 @@ function renderLesson() {
         "ใช้จอกลางช่วยกะระยะถอย และสลับมองกระจกกับรอบรถ",
         "ผ่อนคันเร่งเมื่อความเร็วใกล้ 10 กม./ชม. แล้วแตะเพิ่มเมื่อรถเริ่มช้าลง",
         "ปุ่มไฟฉุกเฉินอยู่ระหว่างช่องแอร์ เหนือจอกลางรถ",
+        "รอให้รถสวนผ่านก่อนเลี้ยวขวาข้ามแนวรถสวน แล้วมองช่องซ้ายของถนนที่จะเข้า",
+        "มองริมทางทั้งสองฝั่ง คนที่เดินตามมาอาจถูกคนข้างหน้าบัง",
       ];
       content +=
         '<div class="driver-tip"><span>' +
@@ -593,6 +621,8 @@ function updateUI(force = false) {
     training.reverseScan,
     training.crossClear,
     training.traffic?.x < car.x,
+    (training.lesson.turn || training.lesson.crossing) && nearStopTarget(),
+    training.lesson.turn && car.z > (training.lesson.turn === "left" ? -34 : -39),
     view,
     car.gear,
     car.parking,
@@ -629,18 +659,13 @@ function updateUI(force = false) {
       (car.engine ? "ติดเครื่อง" : "ดับเครื่อง") +
       "</span>";
   }
-  const target = mode === "lesson" && targets[lessons[index].target];
+  const target = mode === "lesson" && targets[training.target];
   if (target && phase === "running") {
-    const status =
-      index === 5 && training.step === 1
-        ? "เวลาในช่วง " + Math.min(3, training.paceTime).toFixed(1) + " / 3 วินาที"
-        : index === 3 && training.step === 2
-        ? training.crossClear
-          ? "ทางว่างแล้ว"
-          : "รถกำลังผ่าน"
-        : "ห่างเป้าหมาย " +
-          Math.round(Math.hypot(car.x - target.x, car.z - target.z)) +
-          " ม.";
+    let status = "ห่างเป้าหมาย " + Math.round(Math.hypot(car.x - target.x, car.z - target.z)) + " ม.";
+    if (index === 5 && training.step === 1) status = "เวลาในช่วง " + Math.min(3, training.paceTime).toFixed(1) + " / 3 วินาที";
+    if (index === 3 && training.step === 2) status = training.crossClear ? "ทางว่างแล้ว" : "รถกำลังผ่าน";
+    if (training.lesson.turn === "right" && training.step === 3) status = training.crossClear ? "รถสวนผ่านแล้ว · ตรวจทางอีกครั้ง" : "รอรถสวนผ่าน";
+    if (training.lesson.crossing && training.step === 1) status = "คนกำลังข้าม · ค้างเบรก";
     $$("[data-goal-distance]").forEach((el) => {
       el.textContent = status;
     });
@@ -742,6 +767,13 @@ const instructions = {
       "เมื่อใช้เมาส์หรือจอสัมผัส แตะ “ค้างเบรกเท้า” ในอุปกรณ์ในรถ เพื่อคงแรงเหยียบระหว่างเลือกเกียร์ แตะอีกครั้งเพื่อปล่อย",
     ],
   ],
+  junctions: [
+    ["ก่อนถึงทางเลี้ยว", "เลือกช่องตามลูกศรและป้าย ทางแยกในสนามนี้มีป้ายหยุด ให้สัญญาณล่วงหน้า ผ่อนคันเร่ง แล้วหยุดให้หน้ารถอยู่ก่อนเส้นขาว"],
+    ["รถสองล้อข้างคัน", "ตรวจกระจกหลัง กระจกข้าง และจุดอับด้านที่จะเลี้ยว หากมีรถสองล้ออยู่ข้างรถ ให้รอจนพ้นแนวเลี้ยว"],
+    ["ตอนเลี้ยวขวา", "มองรถสวนที่อาจถูกคันหน้าบัง ให้รถสวนผ่านแยกก่อน ตรวจทั้งสองทิศอีกครั้ง แล้วมองไปยังช่องซ้ายของถนนปลายทาง"],
+    ["ขณะออกจากโค้ง", "ใช้ความเร็วที่ประคองรถในช่องได้ มองไกลไปตามแนวถนน ค่อย ๆ คืนพวงมาลัยให้สัมพันธ์กับแนวรถ แล้วตรวจว่าไฟเลี้ยวดับ"],
+    ["ทางม้าลาย", "ชะลอเมื่อเข้าใกล้ทางข้าม มองทั้งริมทางและด้านหน้ารถที่จอดบัง เมื่อมีคนข้ามให้หยุดก่อนทางม้าลาย แล้วตรวจทุกด้านก่อนออกรถ"],
+  ],
   mirrors: [
     [
       "กระจกมองหลัง",
@@ -812,6 +844,7 @@ function guideContent() {
     ["keys", "ปุ่มควบคุม"],
     ["pedals", "แป้นเหยียบและเกียร์"],
     ["mirrors", "การมองรอบรถ"],
+    ["junctions", "เลี้ยวและให้ทาง"],
   ];
   const gestures = [
     ["หันมองรอบรถ", "ลากบนกระจกหน้าเพื่อหันมองซ้าย ขวา ก้ม หรือเงย แตะภาพเพื่อกลับมองหน้า"],
@@ -1219,6 +1252,7 @@ window.addEventListener("pointermove", (e) => {
   const dx = e.clientX - headDrag.x, dy = e.clientY - headDrag.y;
   if (!headDrag.moved && Math.hypot(dx, dy) < 5) return;
   headDrag.moved = true;
+  view = "front";
   viewport.classList.add("looking");
   look.x = clamp(headDrag.startX - dx / (headDrag.width * 0.44), -1, 1);
   look.y = clamp(headDrag.startY - dy / (headDrag.height * 0.48), -1, 1);
@@ -1248,7 +1282,7 @@ document.addEventListener("pointerdown", (e) => {
   }
   const button = e.target.closest("button");
   if (!button) {
-    if (ready && view === "front" && phase !== "paused" && !dialog.open && !headDrag && viewport.contains(e.target)) {
+    if (ready && !isCloseup(view) && phase !== "paused" && !dialog.open && !headDrag && viewport.contains(e.target)) {
       e.preventDefault();
       const box = viewport.getBoundingClientRect();
       headDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, startX: look.x, startY: look.y,
@@ -1431,7 +1465,7 @@ function resize() {
   cabin.resize(w, h, Math.min(devicePixelRatio || 1, 1.8, 1900 / w));
   dirty = true;
 }
-function moveSeat(dt) {
+function updateCloseup(dt) {
   const blend = headDrag?.moved || reducedMotion.matches ? 1 : 1 - Math.exp(-dt * 14);
   let moved = false;
   for (const key of ["x", "y", "scale"]) {
@@ -1453,11 +1487,11 @@ function animate(ms) {
   const driving = phase === "running";
   const advance = driving && (!dialog.open || modal === "equipment");
   const i = inputs();
-  let observedView = view;
-  if (view === "front" && (look.x || look.y)) {
-    observedView = Math.abs(look.x) > 0.92 && Math.abs(look.y) < 0.5
-      ? (look.x < 0 ? "shoulder-left" : "shoulder-right") : "looking";
-  }
+  const blend = headDrag?.moved || reducedMotion.matches ? 1 : 1 - Math.exp(-dt * 17);
+  const yaw = look.x * headYawLimit, pitch = -look.y * headPitchLimit;
+  eyes.yaw = Math.abs(yaw - eyes.yaw) < 0.0005 ? yaw : eyes.yaw + (yaw - eyes.yaw) * blend;
+  eyes.pitch = Math.abs(pitch - eyes.pitch) < 0.0005 ? pitch : eyes.pitch + (pitch - eyes.pitch) * blend;
+  const observedView = observedDirection(view, eyes);
   if (advance) {
     let left = dt;
     while (left > 0 && phase === "running") {
@@ -1471,6 +1505,8 @@ function animate(ms) {
         lastAdvice = sessionTime;
       }
       if (mode === "lesson" && training.tick(step, car, i, observedView)) {
+        world.setTarget(training.target);
+        dirty = true;
         audio.beep(730, 0.095, 0.024);
         if (training.done) {
           phase = "complete";
@@ -1495,20 +1531,21 @@ function animate(ms) {
       lastAdvice = sessionTime;
     }
   }
-  const movingHead = moveSeat(dt);
+  const zooming = updateCloseup(dt);
   const traffic = mode === "lesson" ? training.traffic : null;
+  const pedestrian = mode === "lesson" ? training.pedestrian : null;
   const pose = [
     view,
-    look.x.toFixed(3), look.y.toFixed(3), car.gear,
+    eyes.yaw.toFixed(4), eyes.pitch.toFixed(4), car.gear,
     (car.signal || car.hazards) && flashOn(time),
-    traffic?.x.toFixed(2),
+    traffic?.x.toFixed(2), traffic?.z.toFixed(2), pedestrian?.x.toFixed(2),
     car.x.toFixed(3),
     car.z.toFixed(3),
     car.yaw.toFixed(5),
   ].join("|");
-  if (dirty || movingHead || pose !== poseKey) {
-    world.setTraffic(traffic);
-    world.render(car, view, time, dirty, look, frame);
+  if (dirty || zooming || pose !== poseKey) {
+    world.setTraffic(traffic, pedestrian);
+    world.render(car, view, time, dirty, eyes, frame);
     poseKey = pose;
   }
   const dash = [
@@ -1523,8 +1560,8 @@ function animate(ms) {
     car.signal || car.hazards ? flashOn(time) : false,
     car.x.toFixed(1), car.z.toFixed(1), car.yaw.toFixed(2),
   ].join("|");
-  if (dirty || movingHead || dash !== cabinKey) {
-    cabin.draw(car, view, time, frame);
+  if (dirty || zooming || dash !== cabinKey) {
+    cabin.draw(car, time, frame);
     panel.classList.toggle("indicators-lit", Boolean(car.signal || car.hazards) && flashOn(time));
     const wheelValue = String(Math.round(100 * car.steer / maxRoadSteer));
     wheelPad.setAttribute("aria-valuenow", wheelValue);
@@ -1550,11 +1587,11 @@ function withLoadTimeout(promise, label, ms = 25000) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 function firstFrame() {
-  world.setTarget(mode === "lesson" ? lessons[index].target : null);
-  world.setTraffic(mode === "lesson" ? training.traffic : null);
+  world.setTarget(mode === "lesson" ? training.target : null);
+  world.setTraffic(mode === "lesson" ? training.traffic : null, mode === "lesson" ? training.pedestrian : null);
   resize();
-  world.render(car, view, 0, true, look, frame);
-  cabin.draw(car, view, 0, frame);
+  world.render(car, view, 0, true, eyes, frame);
+  cabin.draw(car, 0, frame);
 }
 async function init() {
   buildHotspots();

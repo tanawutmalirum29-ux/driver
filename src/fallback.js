@@ -1,7 +1,7 @@
 import { assetUrl } from "./assets.js";
 // Perspective renderer for devices that cannot create a WebGL2 context.
-import { cones, roads, targets } from "./course.js";
-import { cameraMounts, displaySurfaces, cabinY, inCabin } from "./cabin-layout.js";
+import { cones, roads, targets, crosswalkPaint, pedestrianStride } from "./course.js";
+import { cameraMounts, displaySurfaces, cabinY } from "./cabin-layout.js";
 
 export async function createFallback(canvas) {
   const ctx = canvas.getContext("2d");
@@ -17,7 +17,8 @@ export async function createFallback(canvas) {
   let w = 1,
     h = 1,
     target,
-    traffic;
+    traffic,
+    pedestrian;
   const trees = [];
   for (let z = -138; z < 105; z += 12) {
     trees.push([-68, z, 10], [43, z + 4, 9]);
@@ -34,7 +35,7 @@ export async function createFallback(canvas) {
     [10, -32, 8.3],
     [-11, -58, 10],
   );
-  function paint(car, view, x, y, vw, vh, mirrored, look, frame) {
+  function paint(car, view, x, y, vw, vh, mirrored, eyes, frame) {
     ctx.save();
     ctx.beginPath();
     ctx.rect(x, y, vw, vh);
@@ -45,8 +46,8 @@ export async function createFallback(canvas) {
       ctx.scale(-1, 1);
     }
     const mount = cameraMounts[view];
-    const yaw = car.yaw + mount.yaw + (look?.x ?? 0) * 1.10;
-    const pitch = mount.pitch - (look?.y ?? 0) * 0.20;
+    const yaw = car.yaw + mount.yaw + (eyes?.yaw ?? 0);
+    const pitch = mount.pitch + (eyes?.pitch ?? 0);
     const sn = Math.sin(yaw), cs = Math.cos(yaw);
     const cp = Math.cos(pitch), sp = Math.sin(pitch);
     const scale = frame?.scale ?? 1;
@@ -123,6 +124,7 @@ export async function createFallback(canvas) {
     ])
       for (const xx of [-5.1, 5.1])
         ground(xx, (a + b) / 2, 0.12, b - a, "#e3e0d3");
+    for (const stripe of crosswalkPaint) ground(stripe.x, stripe.z, stripe.w, stripe.d, "#e8e7e0");
     ground(-2.7, -35.9, 5.1, 0.42, "#e8e7e0");
     if (target) {
       const t = targets[target];
@@ -134,9 +136,11 @@ export async function createFallback(canvas) {
     const objects = [
       ...trees.map(([a, b, hh]) => ({ x: a, z: b, h: hh, kind: "tree" })),
       ...cones.map((c) => ({ ...c, kind: "cone" })),
+      { x: -6.55, z: -34.8, kind: "stopSign" },
       { x: -22, z: 11, kind: "school" },
       { x: 23, z: -12, kind: "school" },
     ];
+    if (pedestrian) objects.push({ ...pedestrian, kind: "pedestrian" });
     if (traffic) objects.push({ ...traffic, kind: "sedan" });
     objects.forEach((o) => (o.p = toCamera([o.x, 0, o.z])));
     objects.sort((a, b) => b.p[2] - a.p[2]);
@@ -178,31 +182,61 @@ export async function createFallback(canvas) {
             0.075 * scale,
           );
         }
+      } else if (o.kind === "stopSign") {
+        ctx.fillStyle = "#626b69";
+        ctx.fillRect(xx - 0.04 * scale, yy - 2.5 * scale, 0.08 * scale, 2.5 * scale);
+        ctx.beginPath();
+        for (let i = 0; i < 8; i++) {
+          const angle = (i + 0.5) * Math.PI / 4;
+          const x = xx + Math.cos(angle) * 0.48 * scale;
+          const y = yy - 2.52 * scale + Math.sin(angle) * 0.48 * scale;
+          if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+        }
+        ctx.closePath();
+        ctx.fillStyle = eyeZ > o.z ? "#be3c32" : "#8a908e";
+        ctx.fill();
+        if (eyeZ > o.z) {
+          ctx.fillStyle = "white";
+          ctx.font = "bold " + scale * 0.25 + "px Arial";
+          ctx.textAlign = "center";
+          ctx.fillText("STOP", xx, yy - scale * 2.43);
+        }
+      } else if (o.kind === "pedestrian") {
+        ctx.save();
+        ctx.translate(xx, yy);
+        ctx.scale(scale, scale);
+        const stride = pedestrianStride(o.x) * cs;
+        ctx.lineCap = "round";
+        for (const side of [-1, 1]) {
+          ctx.strokeStyle = "#365267";
+          ctx.lineWidth = 0.16;
+          ctx.beginPath();
+          ctx.moveTo(0, -0.86);
+          ctx.lineTo(side * (0.09 + stride * 0.29), -0.09);
+          ctx.stroke();
+        }
+        ctx.fillStyle = "#c77b40";
+        ctx.beginPath(); ctx.ellipse(0, -1.14, 0.20, 0.36, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "#c78f6c";
+        ctx.beginPath(); ctx.arc(0, -1.59, 0.145, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "#44372e";
+        ctx.beginPath(); ctx.arc(0, -1.62, 0.14, Math.PI, Math.PI * 2); ctx.fill();
+        ctx.restore();
       } else if (o.kind === "sedan") {
-        const xx = o.x,
-          zz = o.z + 0.8;
-        poly(
-          [
-            [xx - 2.1, 0.32, zz],
-            [xx + 2.1, 0.32, zz],
-            [xx + 2.1, 0.8, zz],
-            [xx + 0.9, 0.93, zz],
-            [xx + 0.46, 1.34, zz],
-            [xx - 0.65, 1.34, zz],
-            [xx - 1.25, 0.89, zz],
-            [xx - 2.1, 0.78, zz],
-          ],
-          "#b7bdc0",
-        );
-        poly(
-          [
-            [xx - 1.05, 0.94, zz],
-            [xx + 0.72, 0.94, zz],
-            [xx + 0.39, 1.27, zz],
-            [xx - 0.61, 1.27, zz],
-          ],
-          "#4a5d67",
-        );
+        const sy = Math.sin(o.yaw), cy = Math.cos(o.yaw);
+        const side = (eyeX - o.x) * cy + (eyeZ - o.z) * sy >= 0 ? 1 : -1;
+        const end = (eyeX - o.x) * sy - (eyeZ - o.z) * cy >= 0 ? 1 : -1;
+        const face = (points, color) => poly(points.map(([x, y, ahead]) =>
+          [o.x + x * cy + ahead * sy, y, o.z + x * sy - ahead * cy]), color);
+        face([[side * 0.86, 0.28, -2.1], [side * 0.86, 0.28, 2.1],
+          [side * 0.86, 0.85, 2.1], [side * 0.73, 0.96, 1.08], [side * 0.64, 1.39, 0.43],
+          [side * 0.64, 1.39, -0.62], [side * 0.79, 0.93, -1.42], [side * 0.86, 0.83, -2.1]], "#a7adb1");
+        face([[-0.86, 0.28, end * 2.1], [0.86, 0.28, end * 2.1], [0.86, 0.85, end * 2.1], [-0.86, 0.85, end * 2.1]], "#c3c8ca");
+        face([[-0.77, 0.94, end * 1.13], [0.77, 0.94, end * 1.13],
+          [0.64, 1.38, end * 0.46], [-0.64, 1.38, end * 0.46]], "#526b77");
+        for (const lamp of [-0.61, 0.61])
+          face([[lamp - 0.16, 0.61, end * 2.11], [lamp + 0.16, 0.61, end * 2.11],
+            [lamp + 0.16, 0.75, end * 2.11], [lamp - 0.16, 0.75, end * 2.11]], end > 0 ? "#faf0cc" : "#ae4440");
       } else {
         const sx = o.x,
           sz = o.z;
@@ -249,13 +283,12 @@ export async function createFallback(canvas) {
     setTarget(value) {
       target = value;
     },
-    setTraffic(value) {
+    setTraffic(value, walker) {
       traffic = value;
+      pedestrian = walker;
     },
-    render(car, view, time, force, look, frame) {
-      const seated = inCabin(view);
-      paint(car, seated ? "front" : view, 0, 0, w, h, false, view === "front" ? look : null, frame);
-      if (!seated) return;
+    render(car, view, time, force, eyes, frame) {
+      paint(car, "front", 0, 0, w, h, false, eyes, frame);
       for (const [name, p] of Object.entries(displaySurfaces)) {
         if (name === "backup" && car.gear !== "R") continue;
         const points = p.map(([a, b]) => [

@@ -67,22 +67,37 @@ export const cameraMounts = {
   left: { side: -0.94, ahead: 0.45, height: 1.18, yaw: -Math.PI + 0.34, pitch: 0, fov: 56, shift: 0.16 },
   right: { side: 0.94, ahead: 0.45, height: 1.18, yaw: Math.PI - 0.34, pitch: 0, fov: 56, shift: 0.16 },
   backup: { side: 0, ahead: -2.26, height: 0.78, yaw: Math.PI, pitch: -0.29, fov: 108, shift: 0 },
-  "shoulder-left": { side: 0.39, ahead: 0.32, height: 1.28, yaw: -1.38, pitch: 0, fov: 85, shift: 0.04 },
-  "shoulder-right": { side: 0.39, ahead: 0.32, height: 1.28, yaw: 1.38, pitch: 0, fov: 85, shift: 0.04 },
 };
 
-export const inCabin = (view) => !view.startsWith("shoulder-");
+export const headYawLimit = 1.38;
+export const headPitchLimit = 0.28;
+export const glanceDirections = {
+  "shoulder-left": -1, "shoulder-right": 1,
+  "road-left": -0.55, "road-right": 0.55,
+};
 export const cabinY = (y) => cabinTop + cabinHeight * y / 450;
 export const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
-// Translate and scale the complete cabin, including its live glass and hit targets.
+// Lean toward a physical mirror or the console. Looking around only rotates the eye camera.
 const focusPoints = {
   rear: [271, 58, 2.55],
   left: [0, 221, 3.3],
   right: [799, 221, 2.95],
   console: [305, 326, 2.65],
 };
-export function seatFrame(view, look) {
+export const isCloseup = (view) => Object.hasOwn(focusPoints, view);
+
+export function observedDirection(view, eyes) {
+  if (isCloseup(view)) return view;
+  const side = eyes.yaw < 0 ? "left" : "right";
+  if (Math.abs(eyes.pitch) < 0.16) {
+    if (Math.abs(eyes.yaw) > 1.18) return "shoulder-" + side;
+    if (Math.abs(eyes.yaw) > 0.40) return "road-" + side;
+  }
+  return Math.abs(eyes.yaw) < 0.045 && Math.abs(eyes.pitch) < 0.025 ? "front" : "looking";
+}
+
+export function seatFrame(view) {
   const focus = focusPoints[view];
   if (focus) {
     const [x, y, scale] = focus;
@@ -94,7 +109,5 @@ export function seatFrame(view, look) {
       scale,
     };
   }
-  if (view !== "front") return { x: 0, y: 0, scale: 1 };
-  const edge = Math.max(Math.abs(look.x), Math.abs(look.y)) * 0.16;
-  return { x: -look.x * 0.16, y: -look.y * 0.16, scale: 1 + 2 * edge };
+  return { x: 0, y: 0, scale: 1 };
 }

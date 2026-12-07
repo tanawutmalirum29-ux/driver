@@ -18,9 +18,24 @@ for (let i = 0; i < 8; i++)
 for (const x of [-17, -27, -37, -47]) cones.push({ x, z: -46.9 });
 for (const x of [13.6, 18.4]) cones.push({ x, z: 45.2 });
 
+// The west loop has its own crossing, away from the cone and junction exercises.
+export const crosswalk = { x: -58, z: 10, stopZ: 15.1, startX: -64, endX: -52 };
+export function pedestrianStride(x) {
+  const distance = x - crosswalk.startX;
+  const remaining = crosswalk.endX - x;
+  return Math.sin(distance * Math.PI / 0.72) * Math.max(0, Math.min(1, distance * 3, remaining * 3));
+}
+export const crosswalkPaint = Array.from({ length: 10 }, (_, i) => ({
+  x: crosswalk.x - 4.5 + i, z: crosswalk.z, w: 0.48, d: 3.4,
+}));
+crosswalkPaint.push({ x: -60.5, z: crosswalk.stopZ, w: 4.7, d: 0.32 });
+
 export const targets = {
   stop: { x: -2.7, z: 20, w: 4, d: 9, label: "STOP" },
   turn: { x: -28, z: -39.3, w: 11, d: 4.3, label: "STOP" },
+  turnRight: { x: 17, z: -44.7, w: 9, d: 4.2, label: "STOP" },
+  crossWait: { x: -60.5, z: 18.8, w: 4, d: 2.4, label: "STOP" },
+  crossExit: { x: -60.5, z: 0, w: 4, d: 5, label: "STOP" },
   line: { x: -2.7, z: -32.4, w: 4.8, d: 2.65, label: "STOP" },
   refuge: { x: 16, z: 17, w: 4, d: 7, label: "STOP" },
   bay: { x: 16, z: 40.9, w: 3.6, d: 7, label: "P" },

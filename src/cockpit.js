@@ -1,5 +1,5 @@
 import { assetUrl } from "./assets.js";
-import { glass, displaySurfaces, cameraMounts, cabinHeight, cabinTop, sideMargin, screen, inCabin } from "./cabin-layout.js";
+import { glass, displaySurfaces, cameraMounts, cabinHeight, cabinTop, sideMargin, screen } from "./cabin-layout.js";
 import { roads } from "./course.js";
 import { flashOn, wheelbase } from "./vehicle.js";
 
@@ -9,6 +9,8 @@ export const viewNames = {
   rear: "กระจกมองหลัง",
   left: "กระจกข้างซ้าย",
   right: "กระจกข้างขวา",
+  "road-left": "มองทางด้านซ้าย",
+  "road-right": "มองทางด้านขวา",
   "shoulder-left": "มองจุดอับด้านซ้าย",
   "shoulder-right": "มองจุดอับด้านขวา",
 };
@@ -249,10 +251,9 @@ export async function createCockpit(canvas) {
       canvas.width = Math.round(w * ratio);
       canvas.height = Math.round(h * ratio);
     },
-    draw(car, view, time, frame) {
+    draw(car, time, frame) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      if (!inCabin(view)) return;
       const sx = canvas.width * frame.scale / 800;
       const sy = canvas.height * frame.scale * cabinHeight / 450;
       const left = (0.5 + frame.x - 0.5 * frame.scale) * canvas.width;

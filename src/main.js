@@ -10,7 +10,7 @@ import { createWorld, glass, cabinTop, cabinHeight } from "./world.js";
 import { createCockpit, viewNames, mirrorViews } from "./cockpit.js";
 import { CarAudio } from "./audio.js";
 
-const touchLayout = matchMedia("(pointer: coarse), (max-width: 740px)");
+const touchLayout = matchMedia("(any-pointer: coarse), (max-width: 740px)");
 document.documentElement.classList.toggle("touch-layout", touchLayout.matches);
 mount();
 const $ = (selector) => document.querySelector(selector);
@@ -994,13 +994,6 @@ dialog.addEventListener("click", (event) => {
   }
 });
 async function fullscreen() {
-  // Touch devices use the in-page full-screen layout to keep safe areas and
-  // all controls/dialogs available, including iPad browsers without Fullscreen API.
-  if (touchLayout.matches && !document.fullscreenElement) {
-    panel.classList.toggle("fullscreen-fallback");
-    resize();
-    return;
-  }
   try {
     if (document.fullscreenElement) await document.exitFullscreen();
     else if (panel.classList.contains("fullscreen-fallback"))

@@ -123,8 +123,8 @@ async function touchCockpit(name, engine, size, launch = {}, realTouch = false) 
     await pointer("#touch-engine", "pointerdown", 22);
     await pointer("#touch-engine", "pointerup", 22);
     await waitPressed("#touch-engine", "true");
-    await pointer(".touch-brake", "pointerup", 21, 0.5, true);
     await page.locator("#field-coach [data-act=next]").waitFor({ timeout: 8000 });
+    await pointer(".touch-brake", "pointerup", 21, 0.5, true);
     await tap("#viewport [data-act=fullscreen]");
     await page.waitForFunction(() => !document.fullscreenElement && !document.querySelector("#screen-panel").classList.contains("fullscreen-fallback"));
     await tap(".mode-switch [data-mode=free]");

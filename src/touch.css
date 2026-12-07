@@ -8,7 +8,7 @@
 }
 .touch-layout {
   --edge-pad: clamp(8px, 2.4vw, 16px);
-  --wheel-size: clamp(76px, 13dvh, 118px);
+  --wheel-size: clamp(86px, 15dvh, 136px);
 }
 .touch-layout #app {
   height: 100vh;
@@ -560,7 +560,7 @@
 }
 @media (orientation: portrait) and (max-height: 710px) {
   .touch-layout {
-    --wheel-size: clamp(60px, 10.5dvh, 85px);
+    --wheel-size: clamp(70px, 12dvh, 98px);
   }
   .touch-layout #screen-panel .touch-controls {
     padding-block: 5px;
@@ -680,7 +680,7 @@
 }
 .touch-layout .view-header { top: var(--hud-top, 8px); }
 @media (orientation: landscape) {
-  .touch-layout { --wheel-size: clamp(72px, 17dvh, 142px); }
+  .touch-layout { --wheel-size: clamp(84px, 20dvh, 166px); }
   .touch-layout .page-lead { margin: 3px 0 4px; }
   .touch-layout #screen-panel {
     display: grid;
@@ -764,7 +764,7 @@
   .touch-layout .scene-message { bottom: calc(var(--wheel-size) + 14px); }
 }
 @media (orientation: landscape) and (max-height: 620px) {
-  .touch-layout { --wheel-size: clamp(64px, 19dvh, 102px); }
+  .touch-layout { --wheel-size: clamp(76px, 22dvh, 120px); }
   .touch-layout .masthead { height: calc(43px + env(safe-area-inset-top)); }
   .touch-layout .page-lead { position: absolute; margin: 0; top: calc(4px + env(safe-area-inset-top)); left: 46%; transform: translateX(-50%); z-index: 3; }
   .touch-layout .page-lead .title-block { display: none; }
@@ -840,7 +840,7 @@
     min-height: 130px;
   }
   .touch-layout #screen-panel .touch-controls { flex: 1 1 auto; }
-  .touch-layout { --wheel-size: clamp(82px, min(34vw, 20dvh), 166px); }
+  .touch-layout { --wheel-size: clamp(90px, min(37vw, 22dvh), 190px); }
 }
 
 .touch-layout #screen-panel.indicators-lit .turn-switch[aria-pressed="true"] {
@@ -849,3 +849,31 @@
   box-shadow: inset 0 0 7px #77dc9b40;
 }
 .touch-layout #screen-panel.indicators-lit .hazard-switch[aria-pressed="true"] { background: #ad4535; }
+
+/* Keep the entire left thumb area interactive instead of letting its
+   transparent space pass pointer events through to the camera. */
+.touch-layout .wheel-control {
+  position: relative;
+  flex: none;
+  padding: 6px 8px;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
+}
+.touch-layout .wheel-control:active { cursor: grabbing; }
+@media (orientation: landscape) {
+  .touch-layout .wheel-control {
+    margin-left: calc(-1 * clamp(12px, 3vw, 36px));
+    padding: 10px 12px 6px clamp(12px, 3vw, 36px);
+  }
+}
+@media (orientation: landscape) and (min-aspect-ratio: 19/10) and (max-height: 620px) {
+  .touch-layout .wheel-control {
+    margin-left: 0;
+    justify-self: stretch;
+    padding: 10px 4px 12px;
+  }
+}
+@media (orientation: portrait) and (max-width: 355px) {
+  .touch-layout .wheel-control { padding-inline: 4px; }
+}

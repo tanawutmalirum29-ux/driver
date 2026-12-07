@@ -1,8 +1,8 @@
 import { assetUrl } from "./assets.js";
 import * as THREE from "three";
 import { flashOn } from "./vehicle.js";
-import { roads, cones, targets } from "./course.js";
-import { cameraMounts, displaySurfaces, cabinTop, cabinHeight, inCabin } from "./cabin-layout.js";
+import { roads, cones, targets, crosswalkPaint, pedestrianStride } from "./course.js";
+import { cameraMounts, displaySurfaces, cabinTop, cabinHeight } from "./cabin-layout.js";
 
 const deg = THREE.MathUtils.radToDeg;
 
@@ -180,6 +180,9 @@ function scenery(scene, loader) {
   for (let x = 8; x < 35; x += 3.75) {
     b.box(x + 0.5, 0.021, 41, 0.11, 0.012, 6.8, white);
     b.box(x + 2.36, 0.021, 44.35, 3.78, 0.012, 0.13, white);
+  }
+  for (const stripe of crosswalkPaint) {
+    b.box(stripe.x, 0.025, stripe.z, stripe.w, 0.012, stripe.d, lineWhite);
   }
   // Painted arrows on the pavement.
   for (const [x, z, a] of [
@@ -860,7 +863,53 @@ function sedanExterior() {
   return group;
 }
 
-function cameraPose(camera, car, view, aspect, look, frame) {
+function createPedestrian(scene) {
+  const person = new THREE.Group();
+  const cloth = color => new THREE.MeshLambertMaterial({ color });
+  const coat = cloth(0xca7738), trousers = cloth(0x365267), skin = cloth(0xb78261);
+  const shoes = cloth(0x383636), hair = cloth(0x40342f);
+  const oval = new THREE.SphereGeometry(1, 12, 9);
+  function part(parent, material, x, y, z, w, h, d) {
+    const mesh = new THREE.Mesh(oval, material);
+    mesh.position.set(x, y, z);
+    mesh.scale.set(w, h, d);
+    parent.add(mesh);
+  }
+  part(person, coat, 0, 1.14, 0, 0.17, 0.34, 0.23);
+  part(person, skin, 0.015, 1.59, 0, 0.133, 0.167, 0.13);
+  part(person, hair, -0.012, 1.69, 0, 0.139, 0.083, 0.134);
+  const limbs = [-1, 1].map(side => {
+    const leg = new THREE.Group(), arm = new THREE.Group();
+    leg.position.set(0, 0.89, side * 0.109);
+    arm.position.set(0, 1.36, side * 0.214);
+    part(leg, trousers, 0, -0.39, 0, 0.089, 0.43, 0.088);
+    part(leg, shoes, 0.055, -0.81, 0, 0.147, 0.072, 0.088);
+    part(arm, coat, 0.01, -0.20, 0, 0.065, 0.235, 0.073);
+    part(arm, skin, 0.028, -0.43, 0, 0.05, 0.08, 0.05);
+    person.add(leg, arm);
+    return { side, leg, arm };
+  });
+  const shadow = new THREE.Mesh(new THREE.CircleGeometry(1, 20),
+    new THREE.MeshBasicMaterial({ color: 0x31332f, transparent: true, opacity: 0.25, depthWrite: false }));
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.scale.set(0.4, 0.25, 1);
+  shadow.position.y = 0.04;
+  person.add(shadow);
+  scene.add(person);
+  person.visible = false;
+  return position => {
+    person.visible = Boolean(position);
+    if (!position) return;
+    person.position.set(position.x, 0, position.z);
+    const stride = pedestrianStride(position.x);
+    for (const { side, leg, arm } of limbs) {
+      leg.rotation.z = side * stride * 0.52;
+      arm.rotation.z = -side * stride * 0.40;
+    }
+  };
+}
+
+function cameraPose(camera, car, view, aspect, eyes, frame) {
   const mount = cameraMounts[view];
   const cs = Math.cos(car.yaw), sn = Math.sin(car.yaw);
   camera.position.set(
@@ -869,8 +918,8 @@ function cameraPose(camera, car, view, aspect, look, frame) {
     car.z + mount.side * sn - mount.ahead * cs,
   );
   camera.rotation.order = "YXZ";
-  camera.rotation.y = -(car.yaw + mount.yaw + (look?.x ?? 0) * 1.10);
-  camera.rotation.x = mount.pitch - (look?.y ?? 0) * 0.20;
+  camera.rotation.y = -(car.yaw + mount.yaw + (eyes?.yaw ?? 0));
+  camera.rotation.x = mount.pitch + (eyes?.pitch ?? 0);
   camera.aspect = aspect;
   camera.fov = deg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(mount.fov) / 2) / aspect));
   camera.updateProjectionMatrix();
@@ -938,6 +987,7 @@ export function createWorld(canvas, loadManager) {
   );
   const exterior = sedanExterior();
   scene.add(exterior);
+  const setPedestrian = createPedestrian(scene);
   const otherSedan = sedanExterior();
   scene.add(otherSedan);
   const apron = new THREE.Mesh(
@@ -997,7 +1047,8 @@ export function createWorld(canvas, loadManager) {
       renderer.setSize(w, h, false);
       lastMirrors = -Infinity;
     },
-    setTraffic(position) {
+    setTraffic(position, pedestrian) {
+      setPedestrian(pedestrian);
       otherSedan.position.set(position?.x ?? 23, 0.03, position?.z ?? 5.7);
       otherSedan.rotation.y = -(position?.yaw ?? 1.22);
     },
@@ -1006,41 +1057,36 @@ export function createWorld(canvas, loadManager) {
         g.visible = key === target;
       lastMirrors = -Infinity;
     },
-    render(car, view, time, force, look, frame) {
-      const seated = inCabin(view);
+    render(car, view, time, force, eyes, frame) {
       exterior.position.set(car.x, 0, car.z);
       exterior.rotation.y = -car.yaw;
       exterior.userData.indicators.forEach((lamps, i) => {
         lamps.visible = flashOn(time) && car.indicating(i === 0 ? "left" : "right");
       });
-      if (seated) {
-        for (const feed of feeds) {
-          feed.mesh.visible = feed.name !== "backup" || car.gear === "R";
-          if (!feed.mesh.visible) continue;
-          // Focused mirrors and the reversing camera track every change in pose.
-          if (!force && feed.name !== view && feed.name !== "backup" && time - lastMirrors < 0.125) continue;
-          exterior.visible = feed.name !== "backup";
-          cameraPose(cam, car, feed.name, feed.ratio);
-          renderer.setRenderTarget(feed.rt);
-          renderer.render(scene, cam);
-        }
-        if (force || time - lastMirrors >= 0.125) lastMirrors = time;
+      for (const feed of feeds) {
+        feed.mesh.visible = feed.name !== "backup" || car.gear === "R";
+        if (!feed.mesh.visible) continue;
+        // Focused mirrors and the reversing camera track every change in pose.
+        if (!force && feed.name !== view && feed.name !== "backup" && time - lastMirrors < 0.125) continue;
+        exterior.visible = feed.name !== "backup";
+        cameraPose(cam, car, feed.name, feed.ratio);
+        renderer.setRenderTarget(feed.rt);
+        renderer.render(scene, cam);
       }
+      if (force || time - lastMirrors >= 0.125) lastMirrors = time;
       exterior.visible = false;
-      cameraPose(cam, car, seated ? "front" : view, width / height, view === "front" ? look : null, frame);
+      cameraPose(cam, car, "front", width / height, eyes, frame);
       renderer.setRenderTarget(null);
       renderer.render(scene, cam);
-      if (seated) {
-        overlayCam.left = 0.5 + (-0.5 - frame.x) / frame.scale;
-        overlayCam.right = overlayCam.left + 1 / frame.scale;
-        overlayCam.bottom = 0.5 + (-0.5 + frame.y) / frame.scale;
-        overlayCam.top = overlayCam.bottom + 1 / frame.scale;
-        overlayCam.updateProjectionMatrix();
-        renderer.autoClear = false;
-        renderer.clearDepth();
-        renderer.render(mirrorOverlay, overlayCam);
-        renderer.autoClear = true;
-      }
+      overlayCam.left = 0.5 + (-0.5 - frame.x) / frame.scale;
+      overlayCam.right = overlayCam.left + 1 / frame.scale;
+      overlayCam.bottom = 0.5 + (-0.5 + frame.y) / frame.scale;
+      overlayCam.top = overlayCam.bottom + 1 / frame.scale;
+      overlayCam.updateProjectionMatrix();
+      renderer.autoClear = false;
+      renderer.clearDepth();
+      renderer.render(mirrorOverlay, overlayCam);
+      renderer.autoClear = true;
     },
   };
 }

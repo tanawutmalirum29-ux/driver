@@ -20,6 +20,88 @@ async function waitForServer() {
   throw new Error("Version " + version + " was not available at " + url);
 }
 
+async function checkHeadLook(page) {
+  // A stationary car makes even a slight movement of the cabin layer measurable.
+  await page.locator(".mode-switch [data-mode=lesson]").click();
+  await page.waitForFunction(() => !document.querySelector("#scene-message").classList.contains("show") &&
+    new DOMMatrix(getComputedStyle(document.querySelector("#seat")).transform).a === 1);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const cabin = page.locator("#cabin"), monitor = page.locator("#dash-console");
+  const dashboard = await cabin.evaluateHandle(canvas => canvas.toDataURL());
+  const bounds = await monitor.boundingBox();
+  const box = await page.locator("#viewport").boundingBox();
+  const clip = { x: box.x + box.width * 0.41, y: box.y + box.height * 0.27,
+    width: box.width * 0.18, height: box.height * 0.15 };
+  const sampleRoad = async () => {
+    const screenshot = await page.screenshot({ clip });
+    return page.evaluate(async encoded => {
+      const frame = new Image();
+      frame.src = "data:image/png;base64," + encoded;
+      await frame.decode();
+      const sample = document.createElement("canvas");
+      sample.width = 48;
+      sample.height = 24;
+      const ctx = sample.getContext("2d");
+      ctx.drawImage(frame, 0, 0, sample.width, sample.height);
+      return Array.from(ctx.getImageData(0, 0, sample.width, sample.height).data);
+    }, screenshot.toString("base64"));
+  };
+  const road = await sampleRoad();
+  // Ignore small rasterization differences and wait for the compositor to show the new view.
+  const expectRoad = async (matches, message) => {
+    const deadline = Date.now() + 10000;
+    let difference;
+    do {
+      const current = await sampleRoad();
+      difference = current.reduce((total, value, i) => total + Math.abs(value - road[i]), 0) / road.length;
+      if (matches ? difference < 3 : difference > 7) return;
+    } while (Date.now() < deadline);
+    assert.fail(message + " (mean pixel difference " + difference.toFixed(2) + ")");
+  };
+  const parked = async () => {
+    assert.ok(await cabin.evaluate((canvas, initial) => canvas.toDataURL() === initial, dashboard),
+      "Looking around must leave every dashboard pixel in place");
+    assert.deepEqual(await monitor.boundingBox(), bounds, "The physical controls must stay aligned");
+    assert.equal(await page.locator("#cabin-wheel").getAttribute("aria-valuenow"), "0");
+  };
+  const x = box.x + box.width * 0.59, y = box.y + box.height * 0.32;
+  for (const [dx, dy] of [[-0.26, 0], [0, 0.24]]) {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + box.width * dx, y + box.height * dy, { steps: 5 });
+    await page.mouse.up();
+    assert.equal(await page.locator("#look-hint").innerText(), "แตะเพื่อมองหน้า");
+    await expectRoad(false, "Dragging should rotate the outside view");
+    await parked();
+    await page.mouse.click(x, y);
+    assert.equal(await page.locator("#look-hint").innerText(), "ลากเพื่อหันมอง");
+    await expectRoad(true, "Returning from a drag should restore the original road heading");
+  }
+  for (const key of ["j", "l"]) {
+    await page.keyboard.press(key);
+    await expectRoad(false, "A shoulder check should rotate the eye camera");
+    await parked();
+  }
+  await page.keyboard.press("k");
+  await expectRoad(true, "Recentring should restore the original road heading");
+  await dashboard.dispose();
+}
+
+async function checkPracticalLessons(page) {
+  for (const [index, title] of [[2, "เลี้ยวซ้ายเข้าทางแยก"], [7, "เลี้ยวขวาให้ทางรถสวน"], [8, "ให้ทางคนข้ามทางม้าลาย"]]) {
+    await page.locator("nav [data-nav=lessons]").click();
+    assert.equal(await page.locator("#dialog [data-lesson]").count(), 9);
+    await page.locator('#dialog [data-lesson="' + index + '"]').click();
+    assert.equal(await page.locator("#lesson-panel h2").innerText(), title);
+    await page.locator("#lesson-panel [data-act=start]").click();
+    assert.equal(await page.locator("#system-status").textContent(), "กำลังฝึกขับ");
+  }
+  await page.locator("nav [data-nav=guide]").click();
+  await page.locator('#dialog [data-guide="junctions"]').click();
+  assert.ok(await page.locator("#dialog").getByText("รถสองล้อข้างคัน", { exact: true }).isVisible());
+  await page.keyboard.press("Escape");
+}
+
 async function smoke(name, engine, launch, viewport, { forceCanvas = false, path = "/", selfContained = true } = {}) {
   const browser = await engine.launch(launch);
   try {
@@ -90,15 +172,8 @@ async function smoke(name, engine, launch, viewport, { forceCanvas = false, path
     await page.keyboard.press("1");
     await page.keyboard.up("s");
     assert.equal(await page.locator("#dash-console").getAttribute("data-camera"), "map");
-    const box = await page.locator("#viewport").boundingBox();
-    const x = box.x + box.width * 0.63, y = box.y + box.height * 0.32;
-    await page.mouse.move(x, y);
-    await page.mouse.down();
-    await page.mouse.move(x - box.width * 0.25, y + 12, { steps: 4 });
-    await page.mouse.up();
-    assert.equal(await page.locator("#look-hint").innerText(), "แตะเพื่อมองหน้า");
-    assert.equal(await page.locator("#cabin-wheel").getAttribute("aria-valuenow"), "0");
-    await page.locator("#inspect-tools [data-view=front]").click();
+    await checkHeadLook(page);
+    if (name === "desktop") await checkPracticalLessons(page);
     assert.deepEqual(errors, []);
     assert.deepEqual(failed, []);
     if (selfContained) assert.deepEqual(scripts, [], "Main page must not request external scripts");
@@ -186,6 +261,13 @@ async function touchCockpit(name, engine, size, launch = {}, realTouch = false) 
     await tap("#viewport [data-act=fullscreen]");
     await page.waitForFunction(() => !document.fullscreenElement && !document.querySelector("#screen-panel").classList.contains("fullscreen-fallback"));
     await tap(".mode-switch [data-mode=free]");
+    const dashBox = await page.locator("#dash-console").boundingBox();
+    await pointer("#viewport", "pointerdown", 51, 0.62, true, 0.3);
+    await pointer("#viewport", "pointermove", 51, 0.24, true, 0.4);
+    await pointer("#viewport", "pointerup", 51, 0.24, true, 0.4);
+    assert.equal(await page.locator("#look-hint").innerText(), "แตะเพื่อมองหน้า");
+    assert.deepEqual(await page.locator("#dash-console").boundingBox(), dashBox);
+    await tap("#inspect-tools [data-view=front]");
     await pointer(".touch-brake", "pointerdown", 23, 0.5, true);
     await pointer('.touch-gears [data-act="gear-D"]', "pointerdown", 24);
     await pointer('.touch-gears [data-act="gear-D"]', "pointerup", 24);
@@ -194,6 +276,35 @@ async function touchCockpit(name, engine, size, launch = {}, realTouch = false) 
     await pointer("#touch-parking", "pointerup", 25);
     await waitPressed("#touch-parking", "false");
     await pointer(".touch-brake", "pointerup", 23, 0.5, true);
+    // Hit-test the transparent padding rather than dispatching to the wheel:
+    // that space must belong to steering, not the scene behind it.
+    const initialHint = await page.locator("#look-hint").innerText();
+    const zone = await page.evaluate(() => {
+      const w = document.querySelector("#steering-pad").getBoundingClientRect();
+      const z = document.querySelector(".wheel-control").getBoundingClientRect();
+      const x = (z.left + w.left) / 2, y = w.top + w.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      return { x, y, width: w.width, padding: w.left - z.left,
+        steeringOnly: !!hit?.closest(".wheel-control") && !hit?.closest("#steering-pad") };
+    });
+    assert.ok(zone.width >= Math.min(166, size.height * 0.20), "Steering wheel is too small");
+    assert.ok(zone.padding > 2 && zone.steeringOnly, "Left steering padding must own the hit: " + JSON.stringify(zone));
+    const zonePointer = (type, id, x, y) => page.evaluate(({ type, id, x, y }) => {
+      const target = document.elementFromPoint(x, y) || document.querySelector("#viewport");
+      target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true,
+        pointerType: "touch", pointerId: id, isPrimary: id === 61, button: 0,
+        buttons: type === "pointerdown" || type === "pointermove" ? 1 : 0, clientX: x, clientY: y }));
+    }, { type, id, x, y });
+    await zonePointer("pointerdown", 61, zone.x, zone.y);
+    await zonePointer("pointermove", 61, zone.x + zone.width * 0.30, zone.y);
+    await page.waitForFunction(() => Number(document.querySelector("#steering-pad").getAttribute("aria-valuenow")) > 5);
+    await zonePointer("pointerdown", 62, zone.x, zone.y);
+    await pointer("#viewport", "pointermove", 62, 0.6, false, 0.3);
+    await pointer("#viewport", "pointerup", 62, 0.6, false, 0.3);
+    await pointer("#viewport", "pointermove", 61, 0.6, true, 0.3);
+    assert.equal(await page.locator("#look-hint").innerText(), initialHint, "Steering contact must not move head-look");
+    await pointer("#viewport", "pointercancel", 61, 0.6, true, 0.3);
+    await page.waitForFunction(() => document.querySelector("#steering-pad").getAttribute("aria-valuenow") === "0");
     await pointer("#steering-pad", "pointerdown", 31, 0.9, true);
     assert.equal(await page.locator("#steering-pad").getAttribute("aria-valuenow"), "0");
     await pointer("#steering-pad", "pointermove", 31, 0.5, true, 0.88);

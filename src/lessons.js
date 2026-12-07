@@ -215,6 +215,7 @@ export class Training {
     this.atLine = 0;
     this.braking = false;
     this.view = "front";
+    this.viewHold = 0;
     this.reverseScan = false;
     this.traffic = index === 3 ? { x: -24, z: -44.7, yaw: Math.PI / 2 } : null;
     this.crossClear = false;
@@ -226,13 +227,20 @@ export class Training {
   get done() {
     return this.step >= this.lesson.steps.length;
   }
-  observe(view, car) {
-    this.view = view;
+  observe(view, car, dt = 0) {
+    if (this.view !== view) {
+      this.view = view;
+      this.viewHold = 0;
+    }
+    if (view === "front") return;
+    this.viewHold += dt;
+    // A tap through a mirror is not a meaningful observation.
+    if (this.viewHold < 0.3) return;
     this.seen.add(view);
     if (
       this.index === 4 &&
       this.step === 2 &&
-      view !== "front" &&
+      mirrors.includes(view) &&
       car.gear === "R"
     )
       this.reverseScan = true;
@@ -244,6 +252,7 @@ export class Training {
       if (!this.crossClear && this.traffic.x >= 6.7) {
         this.crossClear = true;
         this.seen.clear();
+        this.viewHold = 0;
       }
     }
     if (this.index === 3 && this.step < 3 && car.z - 2.17 < -35.92) {
@@ -256,12 +265,15 @@ export class Training {
     this.braking = inputs.brake;
     this.hold = inputs.brake && car.brake > 0.6 ? this.hold + dt : 0;
     this.atLine = stoppedIn(car, "line") ? this.atLine + dt : 0;
-    this.observe(view, car);
-    if (this.index === 3 && this.step === 2 && !stoppedIn(car, "line"))
+    this.observe(view, car, dt);
+    if (this.index === 3 && this.step === 2 && !stoppedIn(car, "line")) {
       this.seen.clear();
+      this.viewHold = 0;
+    }
     if (!this.lesson.steps[this.step].pass(car, this)) return false;
     this.step++;
     this.hold = 0;
+    this.viewHold = 0;
     this.seen.clear();
 
     return true;

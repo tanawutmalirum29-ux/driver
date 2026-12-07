@@ -50,6 +50,27 @@ npm run dev
 
 แตะบานกระจกเพื่อขยายภาพได้ บนจอสัมผัสสามารถลากพวงมาลัยพร้อมกดแป้นเหยียบได้ ส่วน **อุปกรณ์ในรถ → ค้างเบรกเท้า** ใช้คงแรงเหยียบขณะเลือกเกียร์ด้วยเมาส์หรือนิ้วเดียว แตะอีกครั้งเพื่อปล่อยเบรก หรือกด S ค้างแล้วปล่อย
 
+## เผยแพร่บน Cloudflare Workers
+
+โปรเจกต์มี `wrangler.jsonc` สำหรับ Workers Static Assets ชื่อ `driver` เปิดทั้งโดเมน workers.dev และ Preview URLs โดยไม่ต้องมีเซิร์ฟเวอร์หรือฐานข้อมูล
+
+ใน Cloudflare Dashboard → Workers & Pages → Create application → Import a repository ให้เลือก repository `tanawutmalirum29-ux/driver` และตั้งค่า:
+
+| รายการ | ค่า |
+| --- | --- |
+| Worker name | driver |
+| Production branch | main |
+| Root directory | / |
+| Build command | เว้นว่าง (Wrangler รัน npm test && npm run build ให้แล้ว) |
+| Deploy command | npx --yes wrangler@4 deploy |
+| NODE_VERSION | 22.16.0 |
+
+เมื่อ deploy สำเร็จ ให้เปิด URL workers.dev ที่ Cloudflare แสดง และตรวจ `/version.json` ว่าตรงกับรุ่นปัจจุบัน การ push เข้า main จะ deploy ใหม่เมื่อเชื่อม Git integration แล้ว หากต้องการใช้ Pages แทน ให้ตั้ง build เป็น `npm run build` และ output เป็น `dist` โดยไม่ใช้ Wrangler Workers config
+
+ทดสอบจากเครื่องที่ลงชื่อเข้าใช้ Cloudflare แล้วด้วย `npm ci` และ `npx --yes wrangler@4 deploy` โดย Wrangler จะทดสอบและ build ก่อนอัปโหลดจริง
+
+เมื่อพักเกม เปลี่ยนแนวหน้าจอ หรือเปิดอุปกรณ์ระหว่างเข้าเกียร์ D/R ระบบจะค้างเบรกไว้ ให้ผู้เล่นปล่อยเบรกเองเมื่อพร้อมกลับมาขับ การมองกระจกและจุดอับแต่ละมุมต้องค้างอย่างน้อย 0.3 วินาที
+
 ## ระบบจำลอง
 
 รถใช้แบบจำลองการเลี้ยวที่คำนึงถึงฐานล้อ ทิศทางการเคลื่อนที่ และความเร็ว มีแรงคืบใน D/R แรงต้าน การไล่น้ำหนักแป้นเหยียบ และระยะเบรก เกมตรวจตำแหน่ง ทิศทาง ความเร็ว และลำดับการใช้เกียร์เพื่อประเมินบทเรียน กระจกสามบานใช้กล้องแยกที่สะท้อนภาพในแนวนอน เสียงเครื่องยนต์ ไฟเลี้ยว และสัญญาณถอยสร้างด้วย Web Audio และเปิดจากปุ่มเสียง

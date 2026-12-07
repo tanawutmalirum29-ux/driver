@@ -204,3 +204,31 @@ test("touch steering follows drag distance, clamps at full lock and centres on r
   hold(undefined);
   assert.equal(car.steer, 0);
 });
+
+test("a quick tap through all mirrors does not complete the observation step", () => {
+  const { car, training, tick, scan } = session(0);
+  car.seatbelt();
+  tick();
+  for (const view of ["rear", "left", "right"]) {
+    training.observe(view, car);
+    tick({ brake: true }, view);
+  }
+  tick({ brake: true });
+  assert.equal(training.step, 1);
+  assert.equal(training.seen.size, 0);
+  scan(["rear", "left", "right"]);
+  assert.equal(training.step, 2);
+});
+
+test("mirror observation must be continuous rather than accumulated from brief taps", () => {
+  const { car, training, tick, wait } = session(0);
+  car.seatbelt();
+  tick();
+  for (let i = 0; i < 4; i++) {
+    wait(0.1, { brake: true }, "rear");
+    wait(0.1, { brake: true }, "front");
+  }
+  assert.equal(training.seen.has("rear"), false);
+  wait(0.35, { brake: true }, "rear");
+  assert.equal(training.seen.has("rear"), true);
+});

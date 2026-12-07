@@ -41,6 +41,64 @@ async function smoke(name, engine, launch, viewport, { forceCanvas = false, path
     assert.equal(await page.locator("#system-status").textContent(), "พักการฝึก");
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#system-status").textContent(), "กำลังฝึกขับ");
+    // Focus stays within the cockpit, and a tap on the scene exits every mirror.
+    await page.locator(".mode-switch [data-mode=free]").click();
+    for (const view of ["rear", "left", "right"]) {
+      await page.locator('#mirror-hotspots [data-view="' + view + '"]').click();
+      await page.waitForFunction(v => document.querySelector("#viewport").dataset.view === v &&
+        new DOMMatrix(getComputedStyle(document.querySelector("#seat")).transform).a > 1.5, view);
+      const cabinVisible = await page.locator("#cabin").evaluate(canvas => {
+        const ctx = canvas.getContext("2d");
+        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        for (let i = 3; i < pixels.length; i += 400) if (pixels[i] > 200) return true;
+        return false;
+      });
+      assert.ok(cabinVisible, "A focused mirror should still show its housing and cabin");
+      await page.locator("#leave-view").click({ position: { x: 150, y: 70 } });
+      await page.waitForFunction(() => document.querySelector("#viewport").dataset.view === "front" &&
+        new DOMMatrix(getComputedStyle(document.querySelector("#seat")).transform).a < 1.01);
+    }
+    const hazard = page.locator('#cabin-controls [data-act="hazards"]');
+    await hazard.click();
+    assert.equal(await hazard.getAttribute("aria-pressed"), "true");
+    await page.keyboard.press("v");
+    assert.equal(await hazard.getAttribute("aria-pressed"), "false");
+    await page.keyboard.down("s");
+    await page.keyboard.press("2");
+    assert.equal(await page.locator("#dash-console").getAttribute("data-camera"), "rear");
+    assert.equal(await page.locator("#viewport").getAttribute("data-view"), "front");
+    await page.locator("#dash-console").click();
+    assert.equal(await page.locator("#viewport").getAttribute("data-view"), "console");
+    await page.keyboard.press("k");
+    await page.keyboard.press("h");
+    await page.waitForFunction(() => new DOMMatrix(getComputedStyle(document.querySelector("#seat")).transform).a === 1 &&
+      !document.querySelector("#scene-message").classList.contains("show"));
+    // Sample just the road video while stopped in R on either renderer. Only
+    // the vehicle pose changes between these two frames.
+    const monitor = await page.locator("#dash-console").boundingBox();
+    const clip = { x: monitor.x + monitor.width * 0.2, y: monitor.y + monitor.height * 0.32,
+      width: monitor.width * 0.6, height: monitor.height * 0.45 };
+    const before = await page.screenshot({ clip });
+    await page.keyboard.up("s");
+    await page.keyboard.down("w");
+    await page.waitForFunction(() => Number(document.querySelector("#speed").textContent) >= 5);
+    await page.keyboard.up("w");
+    await page.keyboard.down("s");
+    await page.waitForFunction(() => Number(document.querySelector("#speed").textContent) === 0);
+    await page.waitForTimeout(250);
+    assert.notDeepEqual(await page.screenshot({ clip }), before, "The live rear image should move with the car");
+    await page.keyboard.press("1");
+    await page.keyboard.up("s");
+    assert.equal(await page.locator("#dash-console").getAttribute("data-camera"), "map");
+    const box = await page.locator("#viewport").boundingBox();
+    const x = box.x + box.width * 0.63, y = box.y + box.height * 0.32;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - box.width * 0.25, y + 12, { steps: 4 });
+    await page.mouse.up();
+    assert.equal(await page.locator("#look-hint").innerText(), "แตะเพื่อมองหน้า");
+    assert.equal(await page.locator("#cabin-wheel").getAttribute("aria-valuenow"), "0");
+    await page.locator("#inspect-tools [data-view=front]").click();
     assert.deepEqual(errors, []);
     assert.deepEqual(failed, []);
     if (selfContained) assert.deepEqual(scripts, [], "Main page must not request external scripts");
@@ -76,10 +134,10 @@ async function touchCockpit(name, engine, size, launch = {}, realTouch = false) 
     const waitPressed = async (selector, value) => {
       await page.waitForFunction(({ selector, value }) => document.querySelector(selector)?.getAttribute("aria-pressed") === value, { selector, value });
     };
-    const pointer = (selector, type, id, fraction = 0.5, primary = false) => page.locator(selector).evaluate((el, { type, id, fraction, primary }) => {
+    const pointer = (selector, type, id, fraction = 0.5, primary = false, vertical = 0.5) => page.locator(selector).evaluate((el, { type, id, fraction, primary, vertical }) => {
       const r = el.getBoundingClientRect();
-      el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerType: "touch", pointerId: id, isPrimary: primary, button: 0, buttons: type === "pointerdown" ? 1 : 0, clientX: r.left + r.width * fraction, clientY: r.top + r.height / 2 }));
-    }, { type, id, fraction, primary });
+      el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerType: "touch", pointerId: id, isPrimary: primary, button: 0, buttons: type === "pointerdown" || type === "pointermove" ? 1 : 0, clientX: r.left + r.width * fraction, clientY: r.top + r.height * vertical }));
+    }, { type, id, fraction, primary, vertical });
     const layout = await page.evaluate(() => {
       const panel = document.querySelector("#screen-panel").getBoundingClientRect();
       const scene = document.querySelector("#viewport").getBoundingClientRect();
@@ -137,22 +195,43 @@ async function touchCockpit(name, engine, size, launch = {}, realTouch = false) 
     await waitPressed("#touch-parking", "false");
     await pointer(".touch-brake", "pointerup", 23, 0.5, true);
     await pointer("#steering-pad", "pointerdown", 31, 0.9, true);
+    assert.equal(await page.locator("#steering-pad").getAttribute("aria-valuenow"), "0");
+    await pointer("#steering-pad", "pointermove", 31, 0.5, true, 0.88);
     await pointer(".touch-gas", "pointerdown", 32);
     await page.waitForFunction(() => Number(document.querySelector("#steering-pad").getAttribute("aria-valuenow")) > 5 && document.querySelector(".touch-gas").classList.contains("pressed"));
     await pointer(".touch-gas", "pointercancel", 32);
     assert.equal(await page.locator(".touch-gas").evaluate(el => el.classList.contains("pressed")), false);
     assert.ok(Number(await page.locator("#steering-pad").getAttribute("aria-valuenow")) > 0);
-    await pointer("#steering-pad", "pointerup", 31, 0.9, true);
+    await pointer("#viewport", "pointerup", 31, 0.35, true);
     await page.waitForFunction(() => Math.abs(Number(document.querySelector("#steering-pad").getAttribute("aria-valuenow"))) < 3);
     if (realTouch) {
       const cdp = await page.context().newCDPSession(page);
       const w = await page.locator("#steering-pad").boundingBox();
       const g = await page.locator(".touch-gas").boundingBox();
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: w.x + w.width * .85, y: w.y + w.height / 2, id: 1 }, { x: g.x + g.width / 2, y: g.y + g.height / 2, id: 2 }] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [
+        { x: w.x + w.width / 2, y: w.y + w.height * .88, id: 1 },
+        { x: g.x + g.width / 2, y: g.y + g.height / 2, id: 2 },
+      ] });
       await page.waitForFunction(() => Number(document.querySelector("#steering-pad").getAttribute("aria-valuenow")) > 5 && document.querySelector(".touch-gas").classList.contains("pressed"));
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [
+        { x: w.x + w.width * 1.08, y: w.y + w.height * .9, id: 1 },
+        { x: g.x - 16, y: g.y + g.height / 2, id: 2 },
+      ] });
+      await page.waitForTimeout(850);
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      await page.waitForFunction(() => !document.querySelector(".touch-gas").classList.contains("pressed"));
+      await page.waitForFunction(() => !document.querySelector(".touch-gas").classList.contains("pressed")
+        && document.querySelector("#steering-pad").getAttribute("aria-valuenow") === "0");
     }
+    // Losing the window during a long hold clears both pedal and steering on resume.
+    await pointer("#steering-pad", "pointerdown", 40, 0.5, true);
+    await pointer("#steering-pad", "pointermove", 40, 0.85, true);
+    await pointer(".touch-gas", "pointerdown", 41);
+    await page.waitForFunction(() => Number(document.querySelector("#steering-pad").getAttribute("aria-valuenow")) > 5);
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await page.waitForFunction(() => document.querySelector("#system-status").textContent === "พักการฝึก" &&
+      document.querySelector("#steering-pad").getAttribute("aria-valuenow") === "0" &&
+      !document.querySelector(".touch-gas").classList.contains("pressed"));
     assert.deepEqual(errors, []);
     console.log(name + ": compact layout, no copy, fullscreen, brake+ignition, independent multitouch passed (scene " + Math.round(fullRatio * 100) + "%)");
   } finally { await browser.close(); }

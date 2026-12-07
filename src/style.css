@@ -426,6 +426,67 @@ h1 {
   color: #d1d2d4;
   box-shadow: none;
 }
+/* The cabin, live feeds and physical controls move together as the driver leans. */
+.seat {
+  position: absolute;
+  inset: 0;
+  transform-origin: center;
+  z-index: 3;
+  pointer-events: none;
+}
+.viewport { touch-action: none; }
+.viewport.scene-ready { cursor: grab; }
+.viewport.looking { cursor: grabbing; }
+.live-chip #look-hint {
+  padding-inline-start: 7px;
+  border-inline-start: 1px solid #ffffff42;
+  color: #dbe1df;
+}
+.live-chip .live-dot { border-radius: 50%; background: #8ae0c3; box-shadow: none; }
+.seat #cabin-controls {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+.cabin-control, .cabin-wheel {
+  position: absolute;
+  pointer-events: auto;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+}
+.cabin-control::after, .mirror-hotspot::after {
+  content: "";
+  position: absolute;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  width: max(100%, 36px);
+  height: max(100%, 36px);
+}
+.cabin-control:hover, .cabin-control:focus-visible {
+  outline: 1px solid #a6f2db;
+  box-shadow: 0 0 7px #95e2ca88;
+}
+.cabin-wheel {
+  clip-path: ellipse(50% 50% at 50% 50%);
+  cursor: grab;
+  touch-action: none;
+}
+.cabin-wheel:active { cursor: grabbing; }
+.leave-view {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 3;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  cursor: zoom-out;
+}
+.inspect-tools button { display: inline-flex; align-items: center; gap: 6px; }
 #mirror-hotspots {
   position: absolute;
   inset: 0;
@@ -1161,6 +1222,12 @@ dialog::backdrop {
   display: block;
   font-size: 14px;
   font-weight: 610;
+}
+.lesson-option p {
+  margin: 3px 0 4px;
+  color: #c4c8ca;
+  font-size: 12px;
+  line-height: 1.45;
 }
 .lesson-option small {
   font-size: 10px;

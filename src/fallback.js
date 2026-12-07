@@ -1,7 +1,7 @@
 import { assetUrl } from "./assets.js";
 // Perspective renderer for devices that cannot create a WebGL2 context.
 import { cones, roads, targets } from "./course.js";
-import { glass, cabinTop, cabinHeight } from "./world.js";
+import { cameraMounts, displaySurfaces, cabinY, inCabin } from "./cabin-layout.js";
 
 export async function createFallback(canvas) {
   const ctx = canvas.getContext("2d");
@@ -34,7 +34,7 @@ export async function createFallback(canvas) {
     [10, -32, 8.3],
     [-11, -58, 10],
   );
-  function paint(car, view, x, y, vw, vh, mirrored) {
+  function paint(car, view, x, y, vw, vh, mirrored, look, frame) {
     ctx.save();
     ctx.beginPath();
     ctx.rect(x, y, vw, vh);
@@ -44,25 +44,23 @@ export async function createFallback(canvas) {
       ctx.translate(vw, 0);
       ctx.scale(-1, 1);
     }
-    const offset = {
-      front: 0,
-      rear: Math.PI,
-      left: -Math.PI + 0.34,
-      right: Math.PI - 0.34,
-      "shoulder-left": -1.38,
-      "shoulder-right": 1.38,
-    }[view];
-    const yaw = car.yaw + offset,
-      sn = Math.sin(yaw),
-      cs = Math.cos(yaw),
-      focal = vw / (2 * Math.tan(mirrored ? 0.58 : 0.69));
-    const horizon = vh * (view === "front" ? 0.29 : 0.45);
-    const eyeX = car.x + 0.4 * Math.cos(car.yaw),
-      eyeZ = car.z + 0.4 * Math.sin(car.yaw);
+    const mount = cameraMounts[view];
+    const yaw = car.yaw + mount.yaw + (look?.x ?? 0) * 1.10;
+    const pitch = mount.pitch - (look?.y ?? 0) * 0.20;
+    const sn = Math.sin(yaw), cs = Math.cos(yaw);
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const scale = frame?.scale ?? 1;
+    const focal = scale * vw / (2 * Math.tan(mount.fov * Math.PI / 360));
+    const centreY = vh * (0.5 + (frame?.y ?? 0) - mount.shift * scale / 2);
+    const centreX = vw * (0.5 + (frame?.x ?? 0));
+    const horizon = centreY + focal * Math.tan(pitch);
+    const bodyCos = Math.cos(car.yaw), bodySin = Math.sin(car.yaw);
+    const eyeX = car.x + mount.side * bodyCos + mount.ahead * bodySin;
+    const eyeZ = car.z + mount.side * bodySin - mount.ahead * bodyCos;
     const panoramaWidth = focal * 2 * Math.PI,
       panoramaHeight = panoramaWidth * 0.5;
     const scroll = (((yaw / (2 * Math.PI) + 0.32) % 1) + 1) % 1;
-    const origin = vw / 2 - scroll * panoramaWidth;
+    const origin = centreX - scroll * panoramaWidth;
     for (let i = -1; i <= 1; i++)
       ctx.drawImage(
         sky,
@@ -74,11 +72,13 @@ export async function createFallback(canvas) {
     const toCamera = ([wx, wy, wz]) => {
       const dx = wx - eyeX,
         dz = wz - eyeZ;
-      return [dx * cs + dz * sn, wy - 1.28, dx * sn - dz * cs];
+      const forward = dx * sn - dz * cs;
+      const up = wy - mount.height;
+      return [dx * cs + dz * sn, up * cp - forward * sp, forward * cp + up * sp];
     };
     const project = (p) => [
-      vw / 2 + (focal * p[0]) / p[2],
-      horizon - (focal * p[1]) / p[2],
+      centreX + (focal * p[0]) / p[2],
+      centreY - (focal * p[1]) / p[2],
     ];
     function poly(points, color) {
       const p = points.map(toCamera),
@@ -252,13 +252,15 @@ export async function createFallback(canvas) {
     setTraffic(value) {
       traffic = value;
     },
-    render(car, view) {
-      paint(car, view, 0, 0, w, h, ["rear", "left", "right"].includes(view));
-      if (view !== "front") return;
-      for (const [name, p] of Object.entries(glass)) {
+    render(car, view, time, force, look, frame) {
+      const seated = inCabin(view);
+      paint(car, seated ? "front" : view, 0, 0, w, h, false, view === "front" ? look : null, frame);
+      if (!seated) return;
+      for (const [name, p] of Object.entries(displaySurfaces)) {
+        if (name === "backup" && car.gear !== "R") continue;
         const points = p.map(([a, b]) => [
-          (a / 800) * w,
-          (cabinTop + (cabinHeight * b) / 450) * h,
+          (0.5 + frame.x + (a / 800 - 0.5) * frame.scale) * w,
+          (0.5 + frame.y + (cabinY(b) - 0.5) * frame.scale) * h,
         ]);
         const xx = points.map((q) => q[0]),
           yy = points.map((q) => q[1]);

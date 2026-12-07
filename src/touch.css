@@ -598,11 +598,10 @@
   -webkit-touch-callout: none;
   -webkit-tap-highlight-color: transparent;
 }
-.touch-layout #screen-panel,
-.touch-layout #screen-panel button,
-.touch-layout #steering-pad {
-  touch-action: none;
-}
+.touch-layout #screen-panel button { touch-action: manipulation; }
+.touch-layout #screen-panel [data-hold],
+.touch-layout #screen-panel .viewport,
+.touch-layout #steering-pad { touch-action: none; }
 .touch-layout .field-copy { flex: 1; min-width: 0; }
 .touch-layout #screen-panel .field-coach {
   position: relative;
@@ -795,3 +794,58 @@
   .touch-layout .touch-switch { min-width: 40px; }
   .touch-layout .touch-gears { gap: 1px; }
 }
+
+.touch-switch.hazard-switch { color: #ff978a; }
+.touch-switch.hazard-switch[aria-pressed="true"] { color: #ffe0d7; background: #76352e; border-color: #f58a72; }
+@media (orientation: portrait) and (max-width: 410px) {
+  .touch-layout .touch-switch { min-width: 38px; padding-inline: 4px; }
+  .touch-layout .touch-equipment { gap: 3px; }
+  .touch-layout .touch-switch.turn-switch, .touch-layout .touch-switch.hazard-switch { flex: 0 0 38px; }
+  .touch-layout .touch-switch svg { width: 15px; }
+}
+
+/* Reserve the sides for hands on wide phones, keeping the dashboard reachable. */
+@media (orientation: landscape) and (min-aspect-ratio: 19/10) and (max-height: 620px) {
+  .touch-layout #screen-panel {
+    grid-template-columns: minmax(96px, 0.9fr) minmax(0, 4.1fr) minmax(108px, 1fr);
+    background: linear-gradient(160deg, #262b2e, #13171a);
+  }
+  .touch-layout #screen-panel .viewport { grid-column: 2; }
+  .touch-layout #screen-panel .touch-controls { display: contents; }
+  .touch-layout .wheel-control, .touch-layout .drive-pedals {
+    grid-row: 1;
+    align-self: end;
+    justify-self: center;
+    padding-bottom: 12px;
+  }
+  .touch-layout .wheel-control { grid-column: 1; }
+  .touch-layout .drive-pedals { grid-column: 3; gap: 5px; }
+  .touch-layout .touch-controls .drive-pedal { width: clamp(46px, 6vw, 78px); }
+  .touch-layout #screen-panel .telemetry {
+    grid-column: 1;
+    align-self: start;
+    margin: 9px 3px 0;
+    padding: 5px 2px;
+    border: 0;
+    background: transparent;
+  }
+  .touch-layout .telemetry .metric { padding-inline: 4px; }
+  .touch-layout .telemetry .metric-label svg { display: none; }
+  .touch-layout #screen-panel .field-coach, .touch-layout #screen-panel .touch-gearbar { grid-column: 1 / -1; }
+}
+@media (orientation: portrait) {
+  .touch-layout #screen-panel .viewport {
+    flex: 0 1 auto;
+    aspect-ratio: 1.55;
+    min-height: 130px;
+  }
+  .touch-layout #screen-panel .touch-controls { flex: 1 1 auto; }
+  .touch-layout { --wheel-size: clamp(82px, min(34vw, 20dvh), 166px); }
+}
+
+.touch-layout #screen-panel.indicators-lit .turn-switch[aria-pressed="true"] {
+  color: #dbffe2;
+  background: #2d6644;
+  box-shadow: inset 0 0 7px #77dc9b40;
+}
+.touch-layout #screen-panel.indicators-lit .hazard-switch[aria-pressed="true"] { background: #ad4535; }

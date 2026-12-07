@@ -98,7 +98,7 @@ export const lessons = [
         "เปิดไฟเลี้ยวซ้าย",
         "Z",
         "เมื่อแน่ใจว่าปลอดภัย เปิดไฟเลี้ยวซ้ายให้สัญญาณล่วงหน้าก่อนถึงทางแยก",
-        (c) => c.signal === "left" && c.z > -36,
+        (c) => !c.hazards && c.signal === "left" && c.z > -36,
       ),
       step(
         "เลี้ยวซ้ายด้วยความเร็วต่ำ",
@@ -108,13 +108,13 @@ export const lessons = [
           c.x < -7 &&
           Math.sin(c.yaw) < -0.77 &&
           c.kmh < 15 &&
-          c.signal === "left",
+          !c.hazards && c.signal === "left",
       ),
       step(
         "คืนไฟเลี้ยวและจอดในช่อง",
         "Z / S",
         "ปิดไฟเลี้ยวเมื่อรถตั้งตรงตามเลนซ้าย แล้วหยุดในกรอบสีส้มบนถนนที่เลี้ยวเข้ามา",
-        (c) => stoppedIn(c, "turn") && !c.signal && Math.sin(c.yaw) < -0.85,
+        (c) => stoppedIn(c, "turn") && !c.signal && !c.hazards && Math.sin(c.yaw) < -0.85,
       ),
     ],
   },
@@ -183,7 +183,7 @@ export const lessons = [
       step(
         "ถอยช้า ๆ แล้วหยุดในช่อง",
         "M / S",
-        "ดูกระจกหลังสลับกระจกข้าง ค่อย ๆ ปล่อยเบรกให้รถถอยตรงด้วยความเร็วเดินเท้า แล้วเหยียบเบรกเมื่อทั้งคันอยู่ในกรอบ",
+        "ใช้จอกลางช่วยกะระยะ สลับดูกระจกและรอบรถ ค่อย ๆ ปล่อยเบรกให้รถถอยตรงด้วยความเร็วเดินเท้า แล้วเหยียบเบรกเมื่อทั้งคันอยู่ในกรอบ",
         (c, s) =>
           stoppedIn(c, "bay") &&
           Math.abs(c.x - 16) < 0.89 &&
@@ -204,6 +204,47 @@ export const lessons = [
       ),
     ],
   },
+  {
+    title: "รักษาความเร็วในช่องกรวย",
+    icon: "gauge",
+    minutes: 3,
+    setup: { ...rolling, z: 55 },
+    target: "stop",
+    intro: "ประคองรถกลางช่องกรวย รักษาความเร็ว 6–10 กม./ชม. ให้ต่อเนื่อง แล้วหยุดในกรอบปลายทาง",
+    steps: [
+      step("ตรวจกระจกหลังก่อนปล่อยเบรก", "M / K",
+        "เหยียบเบรก ดูกระจกหลัง แล้วแตะภาพเพื่อกลับมองหน้า",
+        (c, s) => s.braking && checked(s, ["rear"]) && s.view === "front"),
+      step("รักษา 6–10 กม./ชม. นาน 3 วินาที", "W / S",
+        "ปล่อยเบรก แตะคันเร่งสั้น ๆ แล้วผ่อน รักษารถให้อยู่กลางช่องกรวย หากออกนอกช่วงให้เริ่มจับเวลาใหม่",
+        (c, s) => s.paceTime >= 3),
+      step("เบรกหยุดในกรอบปลายทาง", "S",
+        "มองกรอบสีส้มข้างหน้า ถอนคันเร่งแล้วเบรกจนรถหยุดในกรอบ",
+        (c) => c.gear === "D" && lane(c) && stoppedIn(c, "stop")),
+    ],
+  },
+  {
+    title: "จอดรถเมื่อรถขัดข้อง",
+    icon: "hazard",
+    minutes: 3,
+    setup: { ...rolling, x: 16, z: 34 },
+    target: "refuge",
+    intro: "จำลองรถขัดข้องในลานฝึก เคลื่อนรถเข้าพื้นที่พักรถ เปิดไฟฉุกเฉิน และจอดให้มั่นคง",
+    steps: [
+      step("หยุดในกรอบพื้นที่พักรถ", "W / S",
+        "ปล่อยเบรกแล้วคืบเข้ากรอบสีส้มด้านหน้า ใช้เบรกเท้าหยุดรถในกรอบ",
+        (c) => c.gear === "D" && stoppedIn(c, "refuge")),
+      step("เปิดไฟฉุกเฉิน", "V",
+        "ค้างเบรก แตะปุ่มสามเหลี่ยมระหว่างช่องแอร์ ตรวจลูกศรเขียวกะพริบทั้งสองข้างบนหน้าปัด",
+        (c) => c.hazards && stoppedIn(c, "refuge")),
+      step("ดึงเบรกมือแล้วเข้าเกียร์ P", "H / 1",
+        "เหยียบเบรก ดึงเบรกมือ แล้วเลือก P โดยเปิดไฟฉุกเฉินไว้",
+        (c) => c.hazards && c.parking && c.gear === "P" && c.parkedSecurely && inBox(c.x, c.z, targets.refuge)),
+      step("ดับเครื่องโดยเปิดไฟฉุกเฉินไว้", "E",
+        "แตะปุ่ม START / STOP ใต้จอกลางหลังจอดเรียบร้อย ไฟฉุกเฉินยังทำงานได้เมื่อดับเครื่อง",
+        (c) => !c.engine && c.hazards && c.parking && c.gear === "P" && inBox(c.x, c.z, targets.refuge)),
+    ],
+  },
 ];
 
 export class Training {
@@ -213,6 +254,7 @@ export class Training {
     this.seen = new Set();
     this.hold = 0;
     this.atLine = 0;
+    this.paceTime = 0;
     this.braking = false;
     this.view = "front";
     this.viewHold = 0;
@@ -232,7 +274,7 @@ export class Training {
       this.view = view;
       this.viewHold = 0;
     }
-    if (view === "front") return;
+    if (!mirrors.includes(view) && !view.startsWith("shoulder-")) return;
     this.viewHold += dt;
     // A tap through a mirror is not a meaningful observation.
     if (this.viewHold < 0.3) return;
@@ -261,6 +303,17 @@ export class Training {
           ? "หน้ารถข้ามเส้นหยุดแล้ว ลองเบรกให้เร็วขึ้นและหยุดหลังเส้นสีขาว"
           : "รถออกจากจุดหยุดก่อนตรวจทางครบ ให้รถตัดผ่านไปก่อนแล้วมองซ้ายขวาอีกครั้ง";
       return false;
+    }
+    if (this.index === 5 && this.step === 1) {
+      const onPace = car.gear === "D" && car.kmh >= 6 && car.kmh <= 10 && Math.abs(car.x + 2.7) < 1.15;
+      this.paceTime = onPace ? this.paceTime + dt : 0;
+    }
+    if (this.index === 5 || this.index === 6) {
+      const goal = targets[this.lesson.target];
+      if (car.z < goal.z - goal.d / 2) {
+        this.violation = "รถเลยกรอบจอดแล้ว ลองฝึกอีกครั้งและเริ่มเบรกให้เร็วขึ้น";
+        return false;
+      }
     }
     this.braking = inputs.brake;
     this.hold = inputs.brake && car.brake > 0.6 ? this.hold + dt : 0;

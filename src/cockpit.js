@@ -1,8 +1,11 @@
 import { assetUrl } from "./assets.js";
-import { glass, cabinHeight, cabinTop } from "./world.js";
+import { glass, displaySurfaces, cameraMounts, cabinHeight, cabinTop, sideMargin, screen, inCabin } from "./cabin-layout.js";
+import { roads } from "./course.js";
+import { flashOn, wheelbase } from "./vehicle.js";
 
 export const viewNames = {
   front: "มุมมองคนขับ",
+  console: "จอกลางรถ",
   rear: "กระจกมองหลัง",
   left: "กระจกข้างซ้าย",
   right: "กระจกข้างขวา",
@@ -17,54 +20,142 @@ function trace(ctx, points) {
   ctx.closePath();
 }
 
-function gauge(ctx, x, y, ratio, limit, rpm) {
-  const r = 30;
+function label(ctx, text, x, y, size, color, align = "left") {
+  ctx.fillStyle = color;
+  ctx.font = "600 " + size + "px Arial, sans-serif";
+  ctx.textAlign = align;
+  ctx.fillText(text, x, y);
+}
+
+function cluster(ctx, car, lit) {
   ctx.save();
-  ctx.translate(x, y);
-  const face = ctx.createRadialGradient(0, -7, 2, 0, 0, r);
-  face.addColorStop(0, "#202020");
-  face.addColorStop(1, "#101111");
+  trace(ctx, [[423, 305], [431, 267], [450, 251], [591, 251], [609, 261], [625, 295], [617, 313], [429, 313]]);
+  ctx.clip();
+  const face = ctx.createLinearGradient(0, 250, 0, 316);
+  face.addColorStop(0, "#1d3035");
+  face.addColorStop(1, "#0a1216");
   ctx.fillStyle = face;
-  ctx.beginPath();
-  ctx.arc(0, 0, r, 0, 2 * Math.PI);
-  ctx.fill();
-  const start = Math.PI * 0.78,
-    sweep = Math.PI * 1.46;
-  const n = rpm ? 16 : 22;
-  for (let i = 0; i <= n; i++) {
-    const a = start + (sweep * i) / n;
-    ctx.strokeStyle = rpm && i > 13 ? "#f47150" : "#ebeadf";
-    ctx.lineWidth = i % 2 ? 0.42 : 0.72;
-    ctx.beginPath();
-    ctx.moveTo(Math.cos(a) * (r - 2), Math.sin(a) * (r - 2));
-    ctx.lineTo(
-      Math.cos(a) * (r - (i % 2 ? 3.8 : 5)),
-      Math.sin(a) * (r - (i % 2 ? 3.8 : 5)),
-    );
-    ctx.stroke();
-    if (i % 2 === 0) {
-      ctx.font = "4.2px Arial";
-      ctx.fillStyle = "#e7e6df";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(
-        Math.round((i / n) * limit),
-        Math.cos(a) * (r - 8),
-        Math.sin(a) * (r - 8),
-      );
+  ctx.fillRect(420, 250, 208, 68);
+  for (const [x, fraction, value, unit] of [
+    [466, car.rpm / 6000, (car.rpm / 1000).toFixed(1), "×1000 RPM"],
+    [579, car.kmh / 60, Math.round(car.kmh), "km/h"],
+  ]) {
+    for (let tick = 0; tick < 27; tick++) {
+      const a = (0.76 + tick / 26 * 1.48) * Math.PI;
+      ctx.strokeStyle = car.engine && tick <= fraction * 26 ? "#85e6dc" : "#46606a";
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(x + 25 * Math.cos(a), 286 + 25 * Math.sin(a));
+      ctx.lineTo(x + 29 * Math.cos(a), 286 + 29 * Math.sin(a));
+      ctx.stroke();
+    }
+    if (car.engine) {
+      label(ctx, value, x, 291, 17, "#f2f8f4", "center");
+      label(ctx, unit, x, 300, 4.2, "#a1b6ba", "center");
     }
   }
-  const a = start + Math.min(1, ratio) * sweep;
-  ctx.strokeStyle = "#eb8a63";
-  ctx.lineWidth = 1.1;
+  label(ctx, car.gear, 523, 288, 16, car.gear === "R" ? "#ffc186" : "#c6e9e5", "center");
+  label(ctx, car.parking ? "(P)" : car.engine ? "READY" : "OFF", 523, 298, 4.8, car.parking ? "#ff946b" : "#99c9c4", "center");
+  for (const [side, x, d] of [["left", 503, -1], ["right", 542, 1]]) {
+    ctx.fillStyle = lit && car.indicating(side) ? "#8dff9d" : "#34454a";
+    trace(ctx, [[x + d * 5, 264], [x, 260], [x, 262], [x - d * 4, 262],
+      [x - d * 4, 266], [x, 266], [x, 268]]);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function parkingGuides(ctx, car) {
+  const mount = cameraMounts.backup;
+  const focal = screen.width / (2 * Math.tan(mount.fov * Math.PI / 360));
+  const cp = Math.cos(mount.pitch), sp = Math.sin(mount.pitch);
+  const k = Math.tan(car.steer) / wheelbase;
+  function point(distance, side) {
+    const turn = k * distance;
+    const x = (k ? (1 - Math.cos(turn)) / k : 0) + side * 0.88 * Math.cos(turn);
+    const z = (k ? Math.sin(turn) / k : distance) - side * 0.88 * Math.sin(turn);
+    const depth = z * cp - mount.height * sp;
+    return [screen.width / 2 + focal * x / depth,
+      screen.height / 2 + focal * (mount.height * cp + z * sp) / depth];
+  }
+  ctx.lineWidth = 1.15;
+  for (const [near, far, color] of [[0.8, 1.2, "#ff705e"], [1.2, 2.3, "#ffd569"], [2.3, 4.3, "#82e5ae"]]) {
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    for (const side of [-1, 1]) {
+      ctx.moveTo(...point(near, side));
+      for (let i = 1; i <= 8; i++) ctx.lineTo(...point(near + (far - near) * i / 8, side));
+    }
+    ctx.moveTo(...point(far, -1));
+    ctx.lineTo(...point(far, 1));
+    ctx.stroke();
+  }
+}
+
+function centreDisplay(ctx, car) {
+  ctx.save();
+  ctx.translate(screen.x, screen.y);
+  const { width, height } = screen;
+  ctx.strokeStyle = "#536069";
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(-0.8, -0.8, width + 1.6, height + 1.6);
   ctx.beginPath();
-  ctx.moveTo(-Math.cos(a) * 3, -Math.sin(a) * 3);
-  ctx.lineTo(Math.cos(a) * (r - 6), Math.sin(a) * (r - 6));
+  ctx.rect(0, 0, width, height);
+  ctx.clip();
+  if (car.gear === "R") {
+    parkingGuides(ctx, car);
+    ctx.fillStyle = "#101d25c9";
+    ctx.fillRect(0, 0, width, 10);
+    label(ctx, "R   /   REAR CAMERA", 4, 7, 5.1, "#fff");
+    ctx.fillStyle = "#80e7b4";
+    ctx.fillRect(width - 8, 3, 3, 3);
+  } else {
+    ctx.fillStyle = "#0f2028";
+    ctx.fillRect(0, 0, width, height);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(49, 0, width - 49, height);
+    ctx.clip();
+    ctx.fillStyle = "#20363c";
+    ctx.fillRect(49, 0, width - 49, height);
+    ctx.translate(85, 40);
+    ctx.scale(0.93, 0.93);
+    ctx.rotate(-car.yaw);
+    ctx.translate(-car.x, -car.z);
+    for (const road of roads) {
+      ctx.fillStyle = "#53676a";
+      ctx.fillRect(road.x - road.w / 2, road.z - road.d / 2, road.w, road.d);
+    }
+    ctx.restore();
+    ctx.fillStyle = "#9bf2dc";
+    trace(ctx, [[85, 34], [89, 45], [85, 43], [81, 45]]);
+    ctx.fill();
+    label(ctx, "DRIVELAB", 5, 9, 5.8, "#9cded6");
+    label(ctx, car.gear, 5, 36, 21, "#f4f7f3");
+    label(ctx, car.parking ? "PARK BRAKE" : car.engine ? "DRIVE READY" : "STANDBY", 5, 51, 4.5, "#b4c8c9");
+    label(ctx, "COURSE", 54, 9, 4.5, "#d5e6e2");
+  }
+  ctx.restore();
+}
+
+function dashSwitches(ctx, car, lit) {
+  ctx.save();
+  ctx.fillStyle = "#202529";
+  ctx.fillRect(309, 260, 20, 21);
+  ctx.lineWidth = 1.4;
+  ctx.strokeStyle = car.hazards && lit ? "#ffebe0" : "#f46f5d";
+  trace(ctx, [[319, 265], [325, 276], [313, 276]]);
+  if (car.hazards && lit) { ctx.fillStyle = "#ec5039"; ctx.fill(); }
   ctx.stroke();
-  ctx.fillStyle = "#353331";
-  ctx.beginPath();
-  ctx.arc(0, 0, 2, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.fillStyle = "#171f22";
+  ctx.fillRect(239, 379, 124, 26);
+  const switches = [[259, "START", "STOP", car.engine], [301, "(P)", "BRAKE", car.parking], [343, "BELT", "LOCK", car.belt]];
+  for (const [x, top, bottom, active] of switches) {
+    ctx.fillStyle = active ? "#263e3c" : "#262c30";
+    ctx.fillRect(x - 18, 381, 36, 21);
+    label(ctx, top, x, 391, 7, active ? "#c4ede2" : "#d6dcd9", "center");
+    label(ctx, bottom, x, 398, 4.2, active ? "#83b9ae" : "#99a3a4", "center");
+  }
   ctx.restore();
 }
 
@@ -73,13 +164,49 @@ export async function createCockpit(canvas) {
   photo.src = assetUrl("cockpit.webp");
   await photo.decode();
   const base = document.createElement("canvas");
-  base.width = photo.naturalWidth;
+  const referenceWidth = 800 + sideMargin * 2;
+  base.width = Math.round(photo.naturalWidth * referenceWidth / 800);
   base.height = photo.naturalHeight;
   const b = base.getContext("2d");
-  b.drawImage(photo, 0, 0);
-  b.scale(base.width / 800, base.height / 450);
+  b.scale(base.width / referenceWidth, base.height / 450);
+  b.translate(sideMargin, 0);
+  b.drawImage(photo, 0, 0, 800, 450);
+  // The edge of the photograph bisects each wing mirror. Continue the door trim
+  // and the glass housing into the side window that is only seen when leaning.
+  for (const [name, edge, sign] of [["left", 0, -1], ["right", 800, 1]]) {
+    const outer = edge + sign * sideMargin;
+    b.save();
+    b.beginPath();
+    b.rect(Math.min(outer, edge), 0, sideMargin, 450);
+    b.clip();
+    b.save();
+    b.transform(sign, 0.10, 0, 1, edge, 0);
+    const sx = photo.naturalWidth / 800, sy = photo.naturalHeight / 450;
+    if (sign > 0) { b.translate(sideMargin, 0); b.scale(-1, 1); }
+    b.drawImage(photo, (edge === 0 ? 0 : 780) * sx, 248 * sy, 20 * sx, 202 * sy,
+      0, 248, sideMargin, 202);
+    b.restore();
+    trace(b, [[edge, 0], [outer, 0], [outer, 6], [edge, 14]]);
+    b.fillStyle = "#252524";
+    b.fill();
+    b.restore();
+    const rim = b.createLinearGradient(0, 195, 0, 246);
+    rim.addColorStop(0, "#c6c3b4");
+    rim.addColorStop(0.22, "#736e65");
+    rim.addColorStop(0.46, "#343638");
+    rim.addColorStop(0.85, "#262729");
+    rim.addColorStop(1, "#858175");
+    trace(b, glass[name]);
+    b.lineJoin = "round";
+    b.lineWidth = 7;
+    b.strokeStyle = rim;
+    b.stroke();
+    b.lineWidth = 2.6;
+    b.strokeStyle = "#22282b";
+    b.stroke();
+  }
   b.globalCompositeOperation = "destination-out";
-  for (const points of Object.values(glass)) {
+  for (const points of Object.values(displaySurfaces)) {
     trace(b, points);
     b.fill();
   }
@@ -122,20 +249,24 @@ export async function createCockpit(canvas) {
       canvas.width = Math.round(w * ratio);
       canvas.height = Math.round(h * ratio);
     },
-    draw(car, view, time) {
+    draw(car, view, time, frame) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      if (view !== "front") return;
-      const sx = canvas.width / 800,
-        sy = (canvas.height * cabinHeight) / 450;
-      ctx.setTransform(sx, 0, 0, sy, 0, canvas.height * cabinTop);
-      ctx.drawImage(base, 0, 0, 800, 450);
+      if (!inCabin(view)) return;
+      const sx = canvas.width * frame.scale / 800;
+      const sy = canvas.height * frame.scale * cabinHeight / 450;
+      const left = (0.5 + frame.x - 0.5 * frame.scale) * canvas.width;
+      const top = (0.5 + frame.y + (cabinTop - 0.5) * frame.scale) * canvas.height;
+      ctx.setTransform(sx, 0, 0, sy, left, top);
+      ctx.drawImage(base, -sideMargin, 0, referenceWidth, 450);
       for (const points of Object.values(glass)) {
         trace(ctx, points);
         ctx.fillStyle = "rgba(162,188,203,.10)";
         ctx.fill();
       }
-      const angle = car.steer * 7.7;
+      const lit = flashOn(time);
+      cluster(ctx, car, lit);
+      const angle = car.wheelAngle;
       if (Math.abs(angle) > 0.006) {
         ctx.save();
         ctx.beginPath();
@@ -149,69 +280,28 @@ export async function createCockpit(canvas) {
         ctx.fillRect(397, 314, 270, 220);
         ctx.save();
         ctx.translate(532, 375);
+        ctx.scale(1, 1.085);
         ctx.rotate(angle);
+        ctx.scale(1, 1 / 1.085);
         ctx.translate(-532, -375);
         ctx.drawImage(spokes, 362, 257, 360, 300);
         ctx.restore();
         ctx.restore();
       }
-      if (car.engine) {
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(426, 249, 194, 64);
-        ctx.clip();
-        gauge(ctx, 466, 290, car.rpm / 8000, 8, true);
-        gauge(ctx, 580, 290, car.kmh / 220, 220, false);
-        ctx.fillStyle = "#cde3cf";
-        ctx.textAlign = "center";
-        ctx.font = "600 10px monospace";
-        ctx.fillText(car.gear, 522, 291);
-        ctx.font = "4px monospace";
-        ctx.fillText(Math.round(car.kmh) + " km/h", 522, 299);
-        ctx.restore();
-      }
-      // Embedded infotainment display and indicator lamps.
+      // A stitched centre mark stays attached to the rim throughout its travel.
       ctx.save();
-      ctx.transform(1, 0, -0.029, 1, 9, 0);
-      ctx.fillStyle = "#121619";
-      ctx.fillRect(259, 298, 94, 56);
-      ctx.fillStyle = "#f07834";
-      ctx.font = "italic bold 7.3px Arial";
-      ctx.fillText("//", 265, 311);
-      ctx.fillStyle = "#c6c9c7";
-      ctx.fillText("DRIVELAB", 273, 311);
-      ctx.strokeStyle = "#363c3c";
-      ctx.lineWidth = 0.65;
+      ctx.translate(532, 375);
+      ctx.scale(1, 1.085);
+      ctx.rotate(angle);
+      ctx.strokeStyle = "#b8b6a8";
+      ctx.lineWidth = 4;
       ctx.beginPath();
-      ctx.moveTo(265, 315);
-      ctx.lineTo(347, 315);
+      ctx.moveTo(0, -162);
+      ctx.lineTo(0, -151);
       ctx.stroke();
-      ctx.fillStyle = car.engine ? "#bfcac6" : "#7b827f";
-      ctx.font = "5px monospace";
-      ctx.fillText(car.engine ? "ENGINE  ON" : "STANDBY", 265, 325);
-      ctx.fillStyle = car.engine ? "#d9ddd6" : "#626a68";
-      ctx.font = "bold 11px monospace";
-      ctx.fillText(car.gear, 265, 342);
-      ctx.font = "5px monospace";
-      ctx.fillText(Math.round(car.kmh) + " km/h", 278, 340);
       ctx.restore();
-      if (car.signal && Math.floor(time * 2.8) % 2 === 0) {
-        ctx.save();
-        ctx.fillStyle = "#73d17b";
-        const x = car.signal === "left" ? 498 : 546,
-          dir = car.signal === "left" ? -1 : 1;
-        trace(ctx, [
-          [x + dir * 5, 265],
-          [x - dir, 261],
-          [x - dir, 263],
-          [x - dir * 4, 263],
-          [x - dir * 4, 267],
-          [x - dir, 267],
-          [x - dir, 269],
-        ]);
-        ctx.fill();
-        ctx.restore();
-      }
+      centreDisplay(ctx, car);
+      dashSwitches(ctx, car, lit);
     },
   };
 }

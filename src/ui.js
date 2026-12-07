@@ -68,7 +68,13 @@ export function mount() {
             </div><span>ลากเพื่อเลี้ยว</span></div>
             <div class="drive-pedals"><button data-hold="brake" class="drive-pedal touch-brake" aria-label="เหยียบเบรก"><i aria-hidden="true"></i><b>เบรก</b></button><button data-hold="gas" class="drive-pedal touch-gas" aria-label="เหยียบคันเร่ง"><i aria-hidden="true"></i><b>คันเร่ง</b></button></div>
           </div>
-          <div class="touch-gearbar"><div class="touch-gears" aria-label="เลือกตำแหน่งเกียร์">${gears.map((g) => '<button data-act="gear-' + g + '" aria-label="เกียร์ ' + g + " " + gearNames[g] + '">' + g + "</button>").join("")}</div><button class="brake-latch" id="brake-latch" data-act="brake-lock" aria-pressed="false">${icon("hold", 16)}<span>ค้างเบรก</span></button></div>
+          <div class="touch-gearbar"><div class="touch-gears" aria-label="เลือกตำแหน่งเกียร์">${gears.map((g) => '<button data-act="gear-' + g + '" aria-label="เกียร์ ' + g + " " + gearNames[g] + '">' + g + "</button>").join("")}</div><div class="touch-equipment" role="group" aria-label="อุปกรณ์ควบคุมรถ">
+            <button id="touch-engine" class="touch-switch ignition-switch" data-act="engine" aria-pressed="false" aria-label="สตาร์ตเครื่องยนต์">${icon("power", 17)}<span>สตาร์ต</span></button>
+            <button id="touch-parking" class="touch-switch" data-act="parking" aria-pressed="true" aria-label="เบรกมือ">${icon("parking", 17)}<span>เบรกมือ</span></button>
+            <button id="touch-belt" class="touch-switch" data-act="belt" aria-pressed="false" aria-label="เข็มขัดนิรภัย">${icon("belt", 17)}<span>เข็มขัด</span></button>
+            <button id="touch-signal-left" class="touch-switch turn-switch" data-act="signal-left" aria-label="ไฟเลี้ยวซ้าย" aria-pressed="false">${icon("left", 17)}</button>
+            <button id="touch-signal-right" class="touch-switch turn-switch" data-act="signal-right" aria-label="ไฟเลี้ยวขวา" aria-pressed="false">${icon("right", 17)}</button>
+            </div><button class="brake-latch" id="brake-latch" data-act="brake-lock" aria-pressed="false">${icon("hold", 16)}<span>ค้างเบรก</span></button></div>
         </section>
         <aside class="lesson-panel panel" id="lesson-panel" aria-label="บทเรียนปัจจุบัน"></aside>
         <section class="controls-panel panel" aria-label="แผงควบคุมรถ">

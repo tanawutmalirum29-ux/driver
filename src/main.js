@@ -1247,7 +1247,11 @@ window.addEventListener("pointermove", (e) => {
     releasePointer(e);
     return;
   }
-  if (wheelDrag?.id === e.pointerId) moveWheel(e);
+  // A steering contact owns its gesture until release, even outside the wheel.
+  if (wheelDrag?.id === e.pointerId) {
+    moveWheel(e);
+    return;
+  }
   if (headDrag?.id !== e.pointerId) return;
   const dx = e.clientX - headDrag.x, dy = e.clientY - headDrag.y;
   if (!headDrag.moved && Math.hypot(dx, dy) < 5) return;
@@ -1270,13 +1274,19 @@ document.addEventListener("pointerdown", (e) => {
     }
   }
   const wheel = e.target.closest("#steering-pad, #cabin-wheel");
-  if (wheel) {
-    if (wheelDrag || !canOperate()) return;
+  const steeringZone = touchLayout.matches && e.target.closest(".wheel-control");
+  if (wheel || steeringZone) {
+    // The entire left-hand pad (including the padding around the rim) is
+    // steering-only. Never fall through to head-look, including extra fingers.
     e.preventDefault();
-    const box = wheel.getBoundingClientRect();
+    if (wheelDrag || !canOperate()) return;
+    const box = (wheel || wheelPad).getBoundingClientRect();
     const point = wheelPoint(e, box);
     touchSteering = car.steer / maxRoadSteer;
-    wheelDrag = { id: e.pointerId, box, angle: point.angle, hub: point.radius < 0.43, start: touchSteering, x: e.clientX };
+    // The rim keeps its angular motion. Starting in the enlarged surround
+    // uses a relative horizontal drag, avoiding sudden jumps to full lock.
+    wheelDrag = { id: e.pointerId, box, angle: point.angle,
+      hub: !wheel || point.radius < 0.43, start: touchSteering, x: e.clientX };
     captureControl(e);
     return;
   }
@@ -1341,7 +1351,7 @@ for (const type of ["touchend", "touchcancel"]) {
 }
 for (const type of ["contextmenu", "selectstart", "dragstart"]) {
   document.addEventListener(type, (e) => {
-    if (e.target.closest("[data-hold], #steering-pad") ||
+    if (e.target.closest("[data-hold], #steering-pad, .wheel-control") ||
         (touchLayout.matches && e.target.closest("#app"))) e.preventDefault();
   });
 }

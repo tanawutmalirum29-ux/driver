@@ -276,6 +276,35 @@ async function touchCockpit(name, engine, size, launch = {}, realTouch = false) 
     await pointer("#touch-parking", "pointerup", 25);
     await waitPressed("#touch-parking", "false");
     await pointer(".touch-brake", "pointerup", 23, 0.5, true);
+    // Hit-test the transparent padding rather than dispatching to the wheel:
+    // that space must belong to steering, not the scene behind it.
+    const initialHint = await page.locator("#look-hint").innerText();
+    const zone = await page.evaluate(() => {
+      const w = document.querySelector("#steering-pad").getBoundingClientRect();
+      const z = document.querySelector(".wheel-control").getBoundingClientRect();
+      const x = (z.left + w.left) / 2, y = w.top + w.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      return { x, y, width: w.width, padding: w.left - z.left,
+        steeringOnly: !!hit?.closest(".wheel-control") && !hit?.closest("#steering-pad") };
+    });
+    assert.ok(zone.width >= Math.min(166, size.height * 0.20), "Steering wheel is too small");
+    assert.ok(zone.padding > 2 && zone.steeringOnly, "Left steering padding must own the hit: " + JSON.stringify(zone));
+    const zonePointer = (type, id, x, y) => page.evaluate(({ type, id, x, y }) => {
+      const target = document.elementFromPoint(x, y) || document.querySelector("#viewport");
+      target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true,
+        pointerType: "touch", pointerId: id, isPrimary: id === 61, button: 0,
+        buttons: type === "pointerdown" || type === "pointermove" ? 1 : 0, clientX: x, clientY: y }));
+    }, { type, id, x, y });
+    await zonePointer("pointerdown", 61, zone.x, zone.y);
+    await zonePointer("pointermove", 61, zone.x + zone.width * 0.30, zone.y);
+    await page.waitForFunction(() => Number(document.querySelector("#steering-pad").getAttribute("aria-valuenow")) > 5);
+    await zonePointer("pointerdown", 62, zone.x, zone.y);
+    await pointer("#viewport", "pointermove", 62, 0.6, false, 0.3);
+    await pointer("#viewport", "pointerup", 62, 0.6, false, 0.3);
+    await pointer("#viewport", "pointermove", 61, 0.6, true, 0.3);
+    assert.equal(await page.locator("#look-hint").innerText(), initialHint, "Steering contact must not move head-look");
+    await pointer("#viewport", "pointercancel", 61, 0.6, true, 0.3);
+    await page.waitForFunction(() => document.querySelector("#steering-pad").getAttribute("aria-valuenow") === "0");
     await pointer("#steering-pad", "pointerdown", 31, 0.9, true);
     assert.equal(await page.locator("#steering-pad").getAttribute("aria-valuenow"), "0");
     await pointer("#steering-pad", "pointermove", 31, 0.5, true, 0.88);

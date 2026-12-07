@@ -29,7 +29,45 @@
     <title>DriveLab — สนามฝึกขับรถ 3D</title>
   </head>
   <body>
-    <div id="app"><p style="color:#fff;background:#191b1e;padding:20px;font:16px sans-serif">กำลังเปิด DriveLab… หากข้อความนี้ไม่หาย กรุณาโหลดหน้าใหม่</p></div><noscript>ต้องเปิดใช้งาน JavaScript เพื่อเล่น DriveLab</noscript>
+    <div id="app">
+      <section id="boot-status" style="box-sizing:border-box;max-width:36rem;margin:8vh auto;padding:24px;background:#191b1e;color:#fff;border-radius:14px;font:16px/1.6 sans-serif">
+        <strong style="font-size:1.3em">DriveLab · กำลังเปิดเกม</strong>
+        <p id="boot-detail">กำลังเตรียมระบบจำลอง โปรดรอสักครู่</p>
+        <div id="boot-actions" hidden>
+          <button id="boot-reload" style="padding:10px 14px;font:inherit">ลองโหลดใหม่</button>
+          <a id="boot-alternative" href="./standard.html" style="color:#b2d8ff;margin-left:12px">เปิดเกมอีกวิธี</a>
+        </div>
+      </section>
+    </div>
+    <noscript>ต้องเปิดใช้งาน JavaScript เพื่อเล่น DriveLab</noscript>
+    <script>
+      (function () {
+        var status = document.getElementById("boot-status");
+        var detail = document.getElementById("boot-detail");
+        var actions = document.getElementById("boot-actions");
+        var alternative = document.getElementById("boot-alternative");
+        function report(reason) {
+          if (!status.isConnected) return;
+          detail.textContent = reason;
+          actions.hidden = false;
+        }
+        if (location.protocol === "file:") alternative.hidden = true;
+        else if (location.pathname.endsWith("/standard.html")) alternative.href = "./";
+        document.getElementById("boot-reload").onclick = function () { location.reload(); };
+        window.addEventListener("error", function (event) {
+          if (event.target && event.target.tagName === "SCRIPT")
+            report("โหลดไฟล์เกมไม่สำเร็จ ลองเปิดเกมอีกวิธี");
+          else if (event.error || event.message)
+            report("เริ่มเกมไม่สำเร็จ: " + (event.message || "JavaScript error"));
+        }, true);
+        window.addEventListener("unhandledrejection", function (event) {
+          report("เริ่มเกมไม่สำเร็จ: " + String(event.reason || "Promise rejected"));
+        });
+        setTimeout(function () {
+          if (actions.hidden) report("เกมยังไม่เริ่มทำงาน ลองโหลดใหม่หรือเปิดเกมอีกวิธี");
+        }, 15000);
+      }());
+    </script>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

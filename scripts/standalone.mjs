@@ -48,7 +48,7 @@ const result = await build({
     write: false,
     modulePreload: false,
     cssCodeSplit: false,
-    rollupOptions: { output: { inlineDynamicImports: true } },
+    rollupOptions: { output: { format: "iife", name: "DriveLab", inlineDynamicImports: true } },
   },
 });
 const outputs = result.output;
@@ -74,7 +74,7 @@ html = html.replace("</head>", () => "<style>" + css + "</style>\n</head>");
 html = html.replace(
   /<script type="module" src="[^"]+"><\/script>/,
   () =>
-    '<script type="module">' +
+    '<script>' +
     js.replaceAll("</script", "<\\/script") +
     "</script>",
 );

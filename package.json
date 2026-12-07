@@ -1,11 +1,11 @@
 {
   "name": "drivelab-simulator",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
-    "build": "vite build",
+    "build": "node scripts/build-hosted.mjs",
     "preview": "vite preview --host 0.0.0.0",
     "test": "node --test",
     "standalone": "node scripts/standalone.mjs"

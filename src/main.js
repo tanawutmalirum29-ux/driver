@@ -10,7 +10,7 @@ import { createWorld, glass, cabinTop, cabinHeight } from "./world.js";
 import { createCockpit, viewNames, mirrorViews } from "./cockpit.js";
 import { CarAudio } from "./audio.js";
 
-const touchLayout = matchMedia("(pointer: coarse), (max-width: 740px)");
+const touchLayout = matchMedia("(any-pointer: coarse), (max-width: 740px)");
 document.documentElement.classList.toggle("touch-layout", touchLayout.matches);
 mount();
 const $ = (selector) => document.querySelector(selector);
@@ -35,7 +35,8 @@ let mode = "lesson",
   phase = "ready",
   view = "front",
   modal = "",
-  guideTab = "keys";
+  guideTab = "keys",
+  coachExpanded = false;
 let car,
   training,
   world,
@@ -56,7 +57,9 @@ let lastUI = 0,
   lastSound = 0,
   sessionTime = 0;
 const pressed = new Set(),
-  pointers = new Map();
+  pointers = new Map(),
+  touchActions = new Map();
+const handledTouches = [];
 let steeringPointer = null;
 let touchSteering = 0;
 const wheelPad = $("#steering-pad");
@@ -93,14 +96,15 @@ function inputs() {
   };
 }
 function clearInputs() {
-  const captured = [...pointers.keys()];
+  const captured = [...pointers.keys(), ...touchActions.keys()];
   if (steeringPointer !== null) captured.push(steeringPointer);
   pressed.clear();
   pointers.clear();
+  touchActions.clear();
   steeringPointer = null;
   touchSteering = 0;
   for (const id of captured) {
-    if (panel.hasPointerCapture?.(id)) panel.releasePointerCapture(id);
+    try { if (panel.hasPointerCapture?.(id)) panel.releasePointerCapture(id); } catch {}
   }
   $$("[data-hold].pressed").forEach((el) => el.classList.remove("pressed"));
 }
@@ -137,6 +141,7 @@ function resetSession(newMode = mode, newIndex = index) {
   index = newIndex;
   mode = newMode;
   phase = "ready";
+  coachExpanded = false;
   sessionTime = 0;
   lastAdvice = -9;
   car = new Vehicle(
@@ -306,7 +311,9 @@ function currentAction() {
     if (s === 0) return ["คาดเข็มขัดนิรภัย", "belt", "belt"];
     if (s === 1) return scanAction(["rear", "left", "right"]);
     if (s === 2) return ["เหยียบเบรกค้าง", "brake-lock", "hold"];
-    return ["สตาร์ตเครื่องยนต์", "engine", "power"];
+    return braking
+      ? ["สตาร์ตเครื่องยนต์", "engine", "power"]
+      : ["ค้างเบรกก่อนสตาร์ต", "brake-lock", "hold"];
   }
   if (index === 1) {
     if (s === 0)
@@ -546,13 +553,15 @@ function renderLesson() {
     "</small><b>" +
     objective +
     "</b>" +
-    (hint ? '<p class="touch-hint">' + hint + "</p>" : "") +
+    (hint ? '<p class="touch-hint" id="coach-detail"' + (coachExpanded ? "" : " hidden") + '>' + hint + "</p>" : "") +
     (phase === "running" && isLesson && lesson.target
       ? '<span class="field-distance" data-goal-distance></span>'
       : "") +
     '</div><div class="field-actions">' +
     buttons +
+    (hint ? '<button class="square-tool coach-detail-button" data-act="coach-details" aria-label="รายละเอียดบทเรียน" aria-controls="coach-detail" aria-expanded="' + coachExpanded + '">' + icon("help", 17) + "</button>" : "") +
     "</div>";
+  $("#field-coach").classList.toggle("coach-expanded", coachExpanded);
 }
 function updateUI(force = false) {
   const i = inputs();
@@ -630,6 +639,14 @@ function updateUI(force = false) {
     latch.querySelector("span").textContent = brakeLock
       ? "ปล่อยเบรก"
       : "ค้างเบรก";
+    const engine = $("#touch-engine");
+    engine.setAttribute("aria-pressed", String(car.engine));
+    engine.setAttribute("aria-label", car.engine ? "ดับเครื่องยนต์" : "สตาร์ตเครื่องยนต์");
+    engine.querySelector("span").textContent = car.engine ? "ดับเครื่อง" : "สตาร์ต";
+    $("#touch-parking").setAttribute("aria-pressed", String(car.parking));
+    $("#touch-belt").setAttribute("aria-pressed", String(car.belt));
+    $("#touch-signal-left").setAttribute("aria-pressed", String(car.signal === "left"));
+    $("#touch-signal-right").setAttribute("aria-pressed", String(car.signal === "right"));
   }
   $("#system-status").textContent = ready ? statusText[phase] : "กำลังโหลด";
   $("#screen-pause").hidden = phase !== "running";
@@ -1027,6 +1044,11 @@ function handleAction(action) {
     case "equipment":
       openModal("equipment");
       break;
+    case "coach-details":
+      coachExpanded = !coachExpanded;
+      renderLesson();
+      updateUI();
+      break;
     case "close":
       closeModal();
       break;
@@ -1043,9 +1065,8 @@ function handleAction(action) {
       operate(action);
   }
 }
-document.addEventListener("click", (e) => {
-  const el = e.target.closest("button");
-  if (!el) return;
+function activateButton(el) {
+  if (!el || el.disabled) return;
   if (el.dataset.act) {
     handleAction(el.dataset.act);
     return;
@@ -1079,7 +1100,28 @@ document.addEventListener("click", (e) => {
     if (modal === "equipment") closeModal();
     setView(el.dataset.view);
   }
+}
+document.addEventListener("click", (e) => {
+  // The secondary finger may not produce a native click on iOS. A touch
+  // action is handled on pointerup; suppress its possible compatibility click.
+  const now = performance.now();
+  while (handledTouches.length && now - handledTouches[0].time > 750) handledTouches.shift();
+  if (e.pointerType === "touch" || e.sourceCapabilities?.firesTouchEvents || e.detail) {
+    const match = handledTouches.findIndex(t =>
+      (e.pointerType === "touch" && e.pointerId > 0)
+        ? t.id === e.pointerId
+        : Math.hypot(t.x - e.clientX, t.y - e.clientY) < 28);
+    if (match !== -1) {
+      handledTouches.splice(match, 1);
+      e.preventDefault();
+      return;
+    }
+  }
+  activateButton(e.target.closest("button"));
 });
+function captureControl(id) {
+  try { panel.setPointerCapture?.(id); } catch {}
+}
 function readWheelPointer(e) {
   const bounds = wheelPad.getBoundingClientRect();
   touchSteering = Math.max(
@@ -1091,12 +1133,24 @@ function readWheelPointer(e) {
   );
 }
 function releasePointer(e) {
+  let changed = false;
   if (e.pointerId === steeringPointer) {
     steeringPointer = null;
     touchSteering = 0;
-    updateUI();
+    changed = true;
   }
-  if (pointers.delete(e.pointerId)) updateUI();
+  if (pointers.delete(e.pointerId)) changed = true;
+  const action = touchActions.get(e.pointerId);
+  if (action) {
+    touchActions.delete(e.pointerId);
+    const r = action.bounds;
+    if (e.type === "pointerup" && e.clientX >= r.left - 12 && e.clientX <= r.right + 12 &&
+        e.clientY >= r.top - 12 && e.clientY <= r.bottom + 12) {
+      handledTouches.push({ id: e.pointerId, x: e.clientX, y: e.clientY, time: performance.now() });
+      activateButton(action);
+    }
+  }
+  if (changed) updateUI();
 }
 document.addEventListener("pointermove", (e) => {
   if (e.pointerId === steeringPointer) readWheelPointer(e);
@@ -1107,18 +1161,32 @@ document.addEventListener("pointerdown", (e) => {
     e.preventDefault();
     steeringPointer = e.pointerId;
     readWheelPointer(e);
-    panel.setPointerCapture?.(e.pointerId);
+    captureControl(e.pointerId);
     return;
   }
   const button = e.target.closest("[data-hold]");
-  if (!button || e.button !== 0) return;
+  if (!button || e.button !== 0) {
+    const action = e.target.closest("button");
+    // Primary taps use native click (including accessibility and fullscreen).
+    // Handle additional fingers ourselves while another finger is steering or
+    // holding a pedal; WebKit need not synthesize a secondary-finger click.
+    if (e.pointerType === "touch" && e.button === 0 &&
+        (!e.isPrimary || pointers.size > 0 || steeringPointer !== null) &&
+        action && !action.disabled && panel.contains(action) &&
+        (action.dataset.act || action.dataset.view || action.dataset.nav)) {
+      e.preventDefault();
+      touchActions.set(e.pointerId, { dataset: { ...action.dataset }, bounds: action.getBoundingClientRect() });
+      captureControl(e.pointerId);
+    }
+    return;
+  }
   if (!canOperate()) return;
   e.preventDefault();
   const which = button.dataset.hold;
   if (which === "brake") brakeLock = false;
   pointers.set(e.pointerId, which);
   // Capture on a stable element; the coach's action can change when a step completes.
-  panel.setPointerCapture?.(e.pointerId);
+  captureControl(e.pointerId);
   if (which === "gas" && brakeLock)
     message("ปล่อยเบรกเท้าที่ค้างไว้ก่อนเร่งรถ");
   updateUI();
@@ -1126,9 +1194,12 @@ document.addEventListener("pointerdown", (e) => {
 document.addEventListener("pointerup", releasePointer);
 document.addEventListener("pointercancel", releasePointer);
 panel.addEventListener("lostpointercapture", releasePointer);
-document.addEventListener("contextmenu", (e) => {
-  if (e.target.closest("[data-hold]")) e.preventDefault();
-});
+for (const type of ["contextmenu", "selectstart", "dragstart"]) {
+  document.addEventListener(type, (e) => {
+    if (e.target.closest("[data-hold], #steering-pad") ||
+        (touchLayout.matches && e.target.closest("#app"))) e.preventDefault();
+  });
+}
 const motionKeys = new Set([
   "KeyW",
   "KeyS",

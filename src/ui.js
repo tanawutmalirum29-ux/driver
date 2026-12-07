@@ -45,13 +45,12 @@ export function mount() {
       <div class="workspace-grid">
         <section class="screen-panel panel" id="screen-panel" aria-label="หน้าจอจำลองการขับรถ">
           <div class="viewport" id="viewport" tabindex="0" aria-label="มุมมองจากเบาะคนขับภายในรถฝึก">
-            <div class="scene-poster" id="poster"></div><canvas id="world" aria-hidden="true"></canvas><canvas id="cabin" aria-hidden="true"></canvas><div id="startup-status" class="startup-status" role="status"><div><strong id="startup-title">กำลังเตรียมสนามฝึก</strong><p id="startup-detail">กำลังโหลดภาพและระบบจำลองรถ</p><button id="startup-retry" class="primary small" hidden>ลองโหลดใหม่</button></div></div>
-            <div class="view-header"><div class="live-chip"><span class="live-dot"></span><b>LIVE</b><i></i><span id="view-name">มุมมองคนขับ</span></div>
+            <div class="scene-poster" id="poster"></div><canvas id="world" aria-hidden="true"></canvas><canvas id="cabin" aria-hidden="true"></canvas><div id="seat" class="seat"><div id="mirror-hotspots"></div><div id="cabin-controls"></div></div><button id="leave-view" class="leave-view" data-view="front" aria-label="แตะภาพเพื่อกลับมองหน้า" hidden></button><div id="startup-status" class="startup-status" role="status"><div><strong id="startup-title">กำลังเตรียมสนามฝึก</strong><p id="startup-detail">กำลังโหลดภาพและระบบจำลองรถ</p><button id="startup-retry" class="primary small" hidden>ลองโหลดใหม่</button></div></div>
+            <div class="view-header"><div class="live-chip"><span class="live-dot"></span><span id="view-name">มุมมองคนขับ</span><span id="look-hint">ลากเพื่อหันมอง</span></div>
               <div class="view-tools"><button class="glass-btn" data-act="pause" id="screen-pause" title="พักการฝึก" aria-label="พักการฝึก">${icon("pause", 16)}</button><button class="glass-btn" data-act="fullscreen" title="เต็มหน้าจอ" aria-label="เต็มหน้าจอ">${icon("expand", 16)}</button></div>
             </div>
-            <div id="mirror-hotspots"></div>
             <div class="view-footer"><button class="mirror-trigger" data-act="mirror">${icon("mirror", 16)}<span>ดูกระจก</span>${keycap("M")}</button><button class="glass-btn cockpit-equip" data-act="equipment" title="อุปกรณ์ในรถ" aria-label="อุปกรณ์ในรถ">${icon("settings", 17)}</button></div>
-            <div id="inspect-tools" class="inspect-tools" hidden></div>
+            <div id="inspect-tools" class="inspect-tools" hidden><button data-view="front">${icon("return", 15)} กลับมองหน้า</button></div>
             <div id="scene-message" class="scene-message" role="status"></div>
             <div id="pause-veil" class="pause-veil" hidden><div>${icon("pause", 25)}<h3>พักการฝึก</h3><button data-act="start" class="primary small">${icon("play", 15)} ฝึกต่อ</button></div></div>
           </div>
@@ -63,9 +62,9 @@ export function mount() {
           </div>
           <div class="field-coach" id="field-coach"></div>
           <div class="touch-controls" aria-label="พวงมาลัยและแป้นเหยียบ">
-            <div class="wheel-control"><div class="steering-pad" id="steering-pad" role="slider" aria-label="พวงมาลัย ลากซ้ายขวาเพื่อเลี้ยว" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0" tabindex="0">
+            <div class="wheel-control"><div class="steering-pad" id="steering-pad" role="slider" aria-label="พวงมาลัย จับขอบแล้วลากหมุน" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0" tabindex="0">
               <div class="steering-rim" id="steering-rim" aria-hidden="true"><i class="spoke spoke-l"></i><i class="spoke spoke-r"></i><i class="spoke spoke-b"></i><i class="wheel-hub"></i><i class="wheel-stripe"></i></div>
-            </div><span>ลากเพื่อเลี้ยว</span></div>
+            </div><span>จับขอบแล้วหมุน</span></div>
             <div class="drive-pedals"><button data-hold="brake" class="drive-pedal touch-brake" aria-label="เหยียบเบรก"><i aria-hidden="true"></i><b>เบรก</b></button><button data-hold="gas" class="drive-pedal touch-gas" aria-label="เหยียบคันเร่ง"><i aria-hidden="true"></i><b>คันเร่ง</b></button></div>
           </div>
           <div class="touch-gearbar"><div class="touch-gears" aria-label="เลือกตำแหน่งเกียร์">${gears.map((g) => '<button data-act="gear-' + g + '" aria-label="เกียร์ ' + g + " " + gearNames[g] + '">' + g + "</button>").join("")}</div><div class="touch-equipment" role="group" aria-label="อุปกรณ์ควบคุมรถ">
@@ -73,6 +72,7 @@ export function mount() {
             <button id="touch-parking" class="touch-switch" data-act="parking" aria-pressed="true" aria-label="เบรกมือ">${icon("parking", 17)}<span>เบรกมือ</span></button>
             <button id="touch-belt" class="touch-switch" data-act="belt" aria-pressed="false" aria-label="เข็มขัดนิรภัย">${icon("belt", 17)}<span>เข็มขัด</span></button>
             <button id="touch-signal-left" class="touch-switch turn-switch" data-act="signal-left" aria-label="ไฟเลี้ยวซ้าย" aria-pressed="false">${icon("left", 17)}</button>
+            <button id="touch-hazards" class="touch-switch hazard-switch" data-act="hazards" aria-label="ไฟฉุกเฉิน" aria-pressed="false">${icon("hazard", 18)}</button>
             <button id="touch-signal-right" class="touch-switch turn-switch" data-act="signal-right" aria-label="ไฟเลี้ยวขวา" aria-pressed="false">${icon("right", 17)}</button>
             </div><button class="brake-latch" id="brake-latch" data-act="brake-lock" aria-pressed="false">${icon("hold", 16)}<span>ค้างเบรก</span></button></div>
         </section>

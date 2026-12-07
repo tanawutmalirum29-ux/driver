@@ -1,5 +1,10 @@
 import { canDrive } from "./course.js";
 
+export const maxRoadSteer = 0.57;
+export const steeringRatio = 15;
+export const wheelbase = 2.65;
+export const flashOn = (time) => Math.floor(time / 0.34) % 2 === 0;
+
 export const gears = ["P", "R", "N", "D"];
 export const gearNames = {
   P: "จอด",
@@ -28,6 +33,7 @@ export class Vehicle {
         parking: true,
         belt: false,
         signal: "",
+        hazards: false,
         rpm: 0,
         blocked: false,
         parkedSecurely: false,
@@ -42,6 +48,18 @@ export class Vehicle {
   }
   get stopped() {
     return Math.abs(this.speed) < 0.06;
+  }
+
+  get wheelAngle() {
+    return this.steer * steeringRatio;
+  }
+  indicating(side) {
+    return this.hazards || this.signal === side;
+  }
+  releaseControls() {
+    this.steer = 0;
+    this.gas = 0;
+    this.brake = 0;
   }
 
   shift(gear, brakeDown) {
@@ -86,13 +104,14 @@ export class Vehicle {
   tick(dt, inputs) {
     this.brake = toward(this.brake, inputs.brake ? 1 : 0, dt * 6);
     this.gas = toward(this.gas, inputs.gas && !inputs.brake ? 1 : 0, dt * 2.6);
-    const steerLimit = 0.57 / (1 + Math.abs(this.speed) * 0.034);
+    const steerLimit = maxRoadSteer / (1 + Math.abs(this.speed) * 0.034);
     const steering =
       inputs.steering ?? (inputs.right ? 1 : 0) - (inputs.left ? 1 : 0);
+    const returnRate = 0.88 + Math.min(0.95, Math.abs(this.speed) * 0.14);
     this.steer = toward(
       this.steer,
-      Math.max(-1, Math.min(1, steering)) * steerLimit,
-      dt * 1.23,
+      Math.max(-steerLimit, Math.min(steerLimit, steering * maxRoadSteer)),
+      dt * (steering === 0 ? returnRate : 1.35),
     );
     const direction = this.gear === "D" ? 1 : this.gear === "R" ? -1 : 0;
     let speed = this.speed;
@@ -116,7 +135,7 @@ export class Vehicle {
       speed = toward(speed, 0, resistance * dt);
       if (this.brake > 0.8 && Math.abs(speed) < 0.065) speed = 0;
     }
-    const yawChange = (speed * Math.tan(this.steer) * dt) / 2.65;
+    const yawChange = (speed * Math.tan(this.steer) * dt) / wheelbase;
     const middleYaw = this.yaw + yawChange * 0.5;
     const x = this.x + Math.sin(middleYaw) * speed * dt;
     const z = this.z - Math.cos(middleYaw) * speed * dt;

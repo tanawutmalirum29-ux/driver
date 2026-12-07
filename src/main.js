@@ -3,10 +3,11 @@ import "./touch.css";
 import { LoadingManager } from "three";
 import { icon } from "./icons.js";
 import { mount, keycap, tool } from "./ui.js";
-import { Vehicle, gears, gearNames } from "./vehicle.js";
+import { Vehicle, gears, gearNames, maxRoadSteer, steeringRatio, flashOn } from "./vehicle.js";
 import { Training, lessons } from "./lessons.js";
 import { targets } from "./course.js";
-import { createWorld, glass, cabinTop, cabinHeight } from "./world.js";
+import { createWorld } from "./world.js";
+import { glass, screen, cabinY, clamp, seatFrame } from "./cabin-layout.js";
 import { createCockpit, viewNames, mirrorViews } from "./cockpit.js";
 import { CarAudio } from "./audio.js";
 
@@ -60,7 +61,12 @@ const pressed = new Set(),
   pointers = new Map(),
   touchActions = new Map();
 const handledTouches = [];
-let steeringPointer = null;
+const touchPointers = new Map();
+const look = { x: 0, y: 0 };
+const frame = { x: 0, y: 0, scale: 1 };
+let targetFrame = { ...frame };
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+let wheelDrag = null, headDrag = null;
 let touchSteering = 0;
 const wheelPad = $("#steering-pad");
 const wheelRim = $("#steering-rim");
@@ -88,7 +94,7 @@ function inputs() {
     keys.some((key) => pressed.has(key)) ||
     [...pointers.values()].includes(action);
   return {
-    steering: steeringPointer === null ? undefined : touchSteering,
+    steering: wheelDrag ? touchSteering : undefined,
     gas: has("gas", "KeyW", "ArrowUp"),
     brake: brakeLock || has("brake", "KeyS", "ArrowDown", "Space"),
     left: has("left", "KeyA", "ArrowLeft"),
@@ -96,13 +102,18 @@ function inputs() {
   };
 }
 function clearInputs() {
-  const captured = [...pointers.keys(), ...touchActions.keys()];
-  if (steeringPointer !== null) captured.push(steeringPointer);
+  const captured = new Set([...pointers.keys(), ...touchActions.keys(), ...touchPointers.keys()]);
+  if (wheelDrag) captured.add(wheelDrag.id);
+  if (headDrag) captured.add(headDrag.id);
   pressed.clear();
   pointers.clear();
   touchActions.clear();
-  steeringPointer = null;
+  touchPointers.clear();
+  wheelDrag = null;
+  headDrag = null;
   touchSteering = 0;
+  viewport.classList.remove("looking");
+  car?.releaseControls();
   for (const id of captured) {
     try { if (panel.hasPointerCapture?.(id)) panel.releasePointerCapture(id); } catch {}
   }
@@ -149,6 +160,7 @@ function resetSession(newMode = mode, newIndex = index) {
   );
   training = new Training(index);
   view = "front";
+  look.x = look.y = 0;
   dirty = true;
   lessonKey = "";
   poseKey = "";
@@ -162,41 +174,27 @@ function resetSession(newMode = mode, newIndex = index) {
 }
 function setView(next) {
   if (!Object.hasOwn(viewNames, next)) return;
+  headDrag = null;
+  look.x = look.y = 0;
+  viewport.classList.remove("looking");
   view = next;
   dirty = true;
-  if (ready) {
-    const time = performance.now() / 1000;
-    world.render(car, view, time, true);
-    cabin.draw(car, view, time);
-    if (phase === "running" && mode === "lesson") training.observe(view, car);
-  }
+  if (ready && phase === "running" && mode === "lesson") training.observe(view, car);
   updateView();
   updateUI(true);
 }
 function updateView() {
+  const focused = view !== "front";
+  const panned = !focused && (look.x !== 0 || look.y !== 0);
+  targetFrame = seatFrame(view, look);
+  viewport.dataset.view = view;
   $("#view-name").textContent = viewNames[view];
-  viewport.classList.toggle("inspecting", view !== "front");
-  $("#mirror-hotspots").hidden = view !== "front";
-  const bar = $("#inspect-tools");
-  bar.hidden = view === "front";
-  if (view !== "front")
-    bar.innerHTML = [
-      ["left", "กระจกซ้าย"],
-      ["rear", "กระจกหลัง"],
-      ["right", "กระจกขวา"],
-      ["front", "กลับมองหน้า"],
-    ]
-      .map(
-        ([v, name]) =>
-          '<button data-view="' +
-          v +
-          '" class="' +
-          (v === view ? "active" : "") +
-          '">' +
-          name +
-          "</button>",
-      )
-      .join("");
+  $("#look-hint").textContent = focused ? "แตะภาพเพื่อกลับ" : panned ? "แตะเพื่อมองหน้า" : car.gear === "R" ? "แตะจอกลางดูกล้องถอย" : "ลากเพื่อหันมอง";
+  viewport.classList.toggle("inspecting", focused);
+  $("#mirror-hotspots").hidden = focused;
+  $("#cabin-controls").hidden = focused;
+  $("#leave-view").hidden = !focused;
+  $("#inspect-tools").hidden = !focused && !panned;
 }
 function cycleMirror() {
   setView(mirrorViews[(mirrorViews.indexOf(view) + 1) % mirrorViews.length]);
@@ -270,21 +268,23 @@ function operate(action) {
     if (
       gear === "P" &&
       mode === "lesson" &&
-      index === 4 &&
-      training.step === 3 &&
+      ((index === 4 && training.step === 3) || (index === 6 && training.step === 2)) &&
       !car.parking
     )
       warning = "เหยียบเบรกเท้าค้างและดึงเบรกมือก่อนเลือก P";
     else warning = car.shift(gear, braking);
   }
+  if (action === "hazards") car.hazards = !car.hazards;
   if (action.startsWith("signal-")) {
     const sign = action.slice(7);
     car.signal = car.signal === sign ? "" : sign;
     if (car.signal) audio.beep(650, 0.04, 0.018);
   }
   if (warning) message(warning);
-  else if (action.startsWith("gear-"))
+  else if (action.startsWith("gear-")) {
+    updateView();
     message("เกียร์ " + car.gear + " · " + gearNames[car.gear]);
+  }
   dirty = true;
   updateUI(true);
   if (modal === "equipment") refreshEquipment();
@@ -357,6 +357,22 @@ function currentAction() {
         "eye",
       ];
     return scanAction(["shoulder-left", "shoulder-right"]);
+  }
+  if (index === 5) {
+    if (s === 0) return scanAction(["rear"]);
+    if (brakeLock) return ["ปล่อยเบรกเท้า", "brake-lock", "hold"];
+    if (s === 1) return ["แตะคันเร่งแล้วผ่อน", "gas", "up", true];
+    return ["กดเบรกเพื่อหยุดในกรอบ", "brake", "down", true];
+  }
+  if (index === 6) {
+    if (s === 0) {
+      return brakeLock ? ["ปล่อยเบรกให้รถคืบ", "brake-lock", "hold"] : ["เบรกในกรอบพักรถ", "brake", "down", true];
+    }
+    if (s === 1 && !braking) return ["เหยียบเบรกค้าง", "brake-lock", "hold"];
+    if (s === 1 || !car.hazards) return ["เปิดไฟฉุกเฉิน", "hazards", "hazard"];
+    if (s === 3) return ["ดับเครื่องยนต์", "engine", "power"];
+    if (!braking) return ["เหยียบเบรกค้าง", "brake-lock", "hold"];
+    return car.parking ? ["เข้าเกียร์ P", "gear-P", "gear"] : ["ดึงเบรกมือ", "parking", "parking"];
   }
   if (s === 0)
     return scanAction([
@@ -452,7 +468,9 @@ function renderLesson() {
         "เมื่อปล่อยเบรกในเกียร์ D รถจะค่อย ๆ คืบ แม้ยังไม่แตะคันเร่ง",
         "เริ่มโดยเหยียบเบรกค้างอยู่ ตรวจกระจกและจุดอับก่อนปล่อยเบรก",
         "เริ่มโดยเหยียบเบรกค้างอยู่ เว้นระยะให้หน้ารถหยุดก่อนเส้นสีขาว",
-        "ใช้เบรกเท้าควบคุมความเร็วขณะถอย และมองรอบรถเป็นระยะ",
+        "ใช้จอกลางช่วยกะระยะถอย และสลับมองกระจกกับรอบรถ",
+        "ผ่อนคันเร่งเมื่อความเร็วใกล้ 10 กม./ชม. แล้วแตะเพิ่มเมื่อรถเริ่มช้าลง",
+        "ปุ่มไฟฉุกเฉินอยู่ระหว่างช่องแอร์ เหนือจอกลางรถ",
       ];
       content +=
         '<div class="driver-tip"><span>' +
@@ -578,7 +596,8 @@ function updateUI(force = false) {
     view,
     car.gear,
     car.parking,
-    !!car.signal,
+    car.signal,
+    car.hazards,
     brakeLock,
     i.brake,
   ].join("|");
@@ -613,7 +632,9 @@ function updateUI(force = false) {
   const target = mode === "lesson" && targets[lessons[index].target];
   if (target && phase === "running") {
     const status =
-      index === 3 && training.step === 2
+      index === 5 && training.step === 1
+        ? "เวลาในช่วง " + Math.min(3, training.paceTime).toFixed(1) + " / 3 วินาที"
+        : index === 3 && training.step === 2
         ? training.crossClear
           ? "ทางว่างแล้ว"
           : "รถกำลังผ่าน"
@@ -625,9 +646,6 @@ function updateUI(force = false) {
     });
   }
   if (touchLayout.matches) {
-    const steering = Math.round((car.steer / 0.57) * 100);
-    wheelRim.style.transform = "rotate(" + steering * 1.15 + "deg)";
-    wheelPad.setAttribute("aria-valuenow", String(steering));
     $$(".touch-gears button").forEach((button) =>
       button.setAttribute(
         "aria-pressed",
@@ -645,9 +663,16 @@ function updateUI(force = false) {
     engine.querySelector("span").textContent = car.engine ? "ดับเครื่อง" : "สตาร์ต";
     $("#touch-parking").setAttribute("aria-pressed", String(car.parking));
     $("#touch-belt").setAttribute("aria-pressed", String(car.belt));
-    $("#touch-signal-left").setAttribute("aria-pressed", String(car.signal === "left"));
-    $("#touch-signal-right").setAttribute("aria-pressed", String(car.signal === "right"));
+    $("#touch-signal-left").setAttribute("aria-pressed", String(car.indicating("left")));
+    $("#touch-signal-right").setAttribute("aria-pressed", String(car.indicating("right")));
+    $("#touch-hazards").setAttribute("aria-pressed", String(car.hazards));
   }
+  for (const [action, on] of Object.entries({ engine: car.engine, parking: car.parking, belt: car.belt, hazards: car.hazards })) {
+    $("#cabin-controls [data-act=" + action + "]").setAttribute("aria-pressed", String(on));
+  }
+  const display = $("#dash-console");
+  display.dataset.camera = car.gear === "R" ? "rear" : "map";
+  display.setAttribute("aria-label", car.gear === "R" ? "ดูกล้องถอยหลังที่จอกลาง" : "ดูแผนที่สนามที่จอกลาง");
   $("#system-status").textContent = ready ? statusText[phase] : "กำลังโหลด";
   $("#screen-pause").hidden = phase !== "running";
   $("#pause-veil").hidden = phase !== "paused";
@@ -688,6 +713,7 @@ const instructions = {
     ["หันมองซ้าย / ขวา", "J / L"],
     ["กลับมองข้างหน้า", "K"],
     ["ไฟเลี้ยวซ้าย / ขวา", "Z / X"],
+    ["เปิด / ปิดไฟฉุกเฉิน", "V"],
     ["พัก / ฝึกต่อ", "Esc"],
   ],
   pedals: [
@@ -719,11 +745,11 @@ const instructions = {
   mirrors: [
     [
       "กระจกมองหลัง",
-      "มองรถและทางที่อยู่ตรงด้านหลัง แตะที่กระจกในห้องโดยสารเพื่อขยายภาพ",
+      "มองรถและทางที่อยู่ตรงด้านหลัง แตะบานกระจกเพื่อโน้มดูใกล้ ๆ แตะภาพอีกครั้งเพื่อกลับมองหน้า",
     ],
     [
       "กระจกข้างซ้ายและขวา",
-      "ดูพื้นที่ด้านข้างค่อนไปทางหลัง ภาพเปลี่ยนตามตำแหน่งและทิศทางจริงของรถ แตะปุ่มดูกระจกเพื่อสลับภาพทั้งสามบาน",
+      "ดูพื้นที่ด้านข้างค่อนไปทางหลัง ภาพเปลี่ยนตามตำแหน่งและทิศทางจริงของรถ แตะบานที่ต้องการดู หรือกด M เพื่อสลับบาน",
     ],
     [
       "ตรวจจุดอับสายตา",
@@ -767,7 +793,7 @@ function catalogContent() {
           n2(i + 1) +
           "</i><div><b>" +
           l.title +
-          "</b><small>" +
+          "</b><p>" + l.intro + "</p><small>" +
           l.steps.length +
           " ขั้นตอน · " +
           l.minutes +
@@ -788,7 +814,10 @@ function guideContent() {
     ["mirrors", "การมองรอบรถ"],
   ];
   const gestures = [
-    ["เลี้ยว", "ลากพวงมาลัยซ้ายหรือขวา ปล่อยนิ้วเพื่อคืนพวงมาลัย"],
+    ["หันมองรอบรถ", "ลากบนกระจกหน้าเพื่อหันมองซ้าย ขวา ก้ม หรือเงย แตะภาพเพื่อกลับมองหน้า"],
+    ["เลี้ยว", "จับขอบพวงมาลัยแล้วลากเป็นวง หรือแตะกลางพวงมาลัยแล้วลากไปด้านข้าง ปล่อยมือเพื่อคืนพวงมาลัย"],
+    ["ถอยหลัง", "เมื่อเลือก R จอกลางจะเปิดกล้องท้ายรถพร้อมแนวกะระยะ แตะจอเพื่อมองใกล้ขึ้น"],
+    ["ไฟฉุกเฉิน", "แตะปุ่มสามเหลี่ยมระหว่างช่องแอร์ เพื่อเปิดหรือปิดไฟกะพริบสองข้าง"],
     ["เร่งและเบรก", "กดแป้นค้างด้วยนิ้วขวา พร้อมลากพวงมาลัยด้วยนิ้วซ้ายได้"],
     [
       "เข้าเกียร์",
@@ -796,11 +825,11 @@ function guideContent() {
     ],
     [
       "ดูกระจกและจุดอับ",
-      "แตะกระจกเพื่อขยายภาพ ใช้ปุ่มอุปกรณ์ในรถเพื่อหันมองซ้ายหรือขวา",
+      "แตะกระจกเพื่อโน้มดู แตะภาพอีกครั้งเพื่อกลับ หรือเลือกมองจุดอับในอุปกรณ์ในรถ",
     ],
     [
       "เข็มขัด เครื่องยนต์ และเบรกมือ",
-      "แตะคำสั่งสีส้มประจำขั้นตอน หรือเปิดอุปกรณ์ในรถ",
+      "แตะสวิตช์ใต้จอกลางรถ หรือใช้ปุ่มอุปกรณ์ในรถ",
     ],
   ];
   const content =
@@ -886,8 +915,9 @@ function equipmentContent() {
       car.engine,
       "E",
     ],
-    ["signal-left", "left", "ไฟเลี้ยวซ้าย", car.signal === "left", "Z"],
-    ["signal-right", "right", "ไฟเลี้ยวขวา", car.signal === "right", "X"],
+    ["hazards", "hazard", "ไฟฉุกเฉิน", car.hazards, "V"],
+    ["signal-left", "left", "ไฟเลี้ยวซ้าย", car.indicating("left"), "Z"],
+    ["signal-right", "right", "ไฟเลี้ยวขวา", car.indicating("right"), "X"],
   ];
   return (
     dialogHeader(
@@ -1108,9 +1138,8 @@ document.addEventListener("click", (e) => {
   while (handledTouches.length && now - handledTouches[0].time > 750) handledTouches.shift();
   if (e.pointerType === "touch" || e.sourceCapabilities?.firesTouchEvents || e.detail) {
     const match = handledTouches.findIndex(t =>
-      (e.pointerType === "touch" && e.pointerId > 0)
-        ? t.id === e.pointerId
-        : Math.hypot(t.x - e.clientX, t.y - e.clientY) < 28);
+      Math.hypot(t.x - e.clientX, t.y - e.clientY) < 28 &&
+      (e.pointerType !== "touch" || e.pointerId <= 0 || t.id === e.pointerId));
     if (match !== -1) {
       handledTouches.splice(match, 1);
       e.preventDefault();
@@ -1119,64 +1148,122 @@ document.addEventListener("click", (e) => {
   }
   activateButton(e.target.closest("button"));
 });
-function captureControl(id) {
-  try { panel.setPointerCapture?.(id); } catch {}
+function captureControl(e) {
+  if (e.pointerType === "touch") {
+    touchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY, contact: null });
+  }
+  // The panel survives coach rerenders, gear changes and dragging off a control.
+  try { panel.setPointerCapture(e.pointerId); } catch {}
 }
-function readWheelPointer(e) {
-  const bounds = wheelPad.getBoundingClientRect();
-  touchSteering = Math.max(
-    -1,
-    Math.min(
-      1,
-      (e.clientX - bounds.left - bounds.width / 2) / (bounds.width * 0.4),
-    ),
-  );
+
+function wheelPoint(e, box) {
+  const x = 2 * (e.clientX - box.left) / box.width - 1;
+  const y = 2 * (e.clientY - box.top) / box.height - 1;
+  return { angle: Math.atan2(y, x), radius: Math.hypot(x, y) };
 }
+
+function moveWheel(e) {
+  const drag = wheelDrag;
+  if (drag.hub) {
+    touchSteering = clamp(drag.start + (e.clientX - drag.x) / (drag.box.width * 0.46), -1, 1);
+    return;
+  }
+  const point = wheelPoint(e, drag.box);
+  if (point.radius < 0.22) {
+    drag.angle = null;
+    return;
+  }
+  if (drag.angle !== null) {
+    const difference = point.angle - drag.angle;
+    const turn = Math.atan2(Math.sin(difference), Math.cos(difference));
+    touchSteering = clamp(touchSteering + turn / (maxRoadSteer * steeringRatio), -1, 1);
+  }
+  drag.angle = point.angle;
+}
+
 function releasePointer(e) {
-  let changed = false;
-  if (e.pointerId === steeringPointer) {
-    steeringPointer = null;
+  const id = e.pointerId;
+  touchPointers.delete(id);
+  let changed = pointers.delete(id);
+  if (wheelDrag?.id === id) {
+    wheelDrag = null;
     touchSteering = 0;
     changed = true;
   }
-  if (pointers.delete(e.pointerId)) changed = true;
-  const action = touchActions.get(e.pointerId);
+  if (headDrag?.id === id) {
+    const tapped = e.type === "pointerup" && !headDrag.moved;
+    viewport.classList.remove("looking");
+    headDrag = null;
+    if (tapped && (look.x || look.y)) setView("front");
+  }
+  const action = touchActions.get(id);
   if (action) {
-    touchActions.delete(e.pointerId);
+    touchActions.delete(id);
     const r = action.bounds;
-    if (e.type === "pointerup" && e.clientX >= r.left - 12 && e.clientX <= r.right + 12 &&
-        e.clientY >= r.top - 12 && e.clientY <= r.bottom + 12) {
-      handledTouches.push({ id: e.pointerId, x: e.clientX, y: e.clientY, time: performance.now() });
+    if (e.type === "pointerup" && e.clientX >= r.left - 10 && e.clientX <= r.right + 10 &&
+        e.clientY >= r.top - 10 && e.clientY <= r.bottom + 10) {
+      handledTouches.push({ id, x: e.clientX, y: e.clientY, time: performance.now() });
       activateButton(action);
     }
   }
   if (changed) updateUI();
 }
-document.addEventListener("pointermove", (e) => {
-  if (e.pointerId === steeringPointer) readWheelPointer(e);
-});
-document.addEventListener("pointerdown", (e) => {
-  if (e.target.closest("#steering-pad")) {
-    if (e.button !== 0 || steeringPointer !== null || !canOperate()) return;
-    e.preventDefault();
-    steeringPointer = e.pointerId;
-    readWheelPointer(e);
-    captureControl(e.pointerId);
+
+window.addEventListener("pointermove", (e) => {
+  if (e.pointerType === "mouse" && e.buttons === 0) {
+    releasePointer(e);
     return;
   }
-  const button = e.target.closest("[data-hold]");
-  if (!button || e.button !== 0) {
-    const action = e.target.closest("button");
-    // Primary taps use native click (including accessibility and fullscreen).
-    // Handle additional fingers ourselves while another finger is steering or
-    // holding a pedal; WebKit need not synthesize a secondary-finger click.
-    if (e.pointerType === "touch" && e.button === 0 &&
-        (!e.isPrimary || pointers.size > 0 || steeringPointer !== null) &&
-        action && !action.disabled && panel.contains(action) &&
-        (action.dataset.act || action.dataset.view || action.dataset.nav)) {
+  if (wheelDrag?.id === e.pointerId) moveWheel(e);
+  if (headDrag?.id !== e.pointerId) return;
+  const dx = e.clientX - headDrag.x, dy = e.clientY - headDrag.y;
+  if (!headDrag.moved && Math.hypot(dx, dy) < 5) return;
+  headDrag.moved = true;
+  viewport.classList.add("looking");
+  look.x = clamp(headDrag.startX - dx / (headDrag.width * 0.44), -1, 1);
+  look.y = clamp(headDrag.startY - dy / (headDrag.height * 0.48), -1, 1);
+  updateView();
+}, true);
+
+document.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  if (e.pointerType === "touch") {
+    // A fresh tap must work immediately even when WebKit reuses an identifier.
+    for (let n = handledTouches.length - 1; n >= 0; n--) {
+      const tap = handledTouches[n];
+      if (tap.id === e.pointerId || performance.now() - tap.time > 750 ||
+          Math.hypot(tap.x - e.clientX, tap.y - e.clientY) < 28) handledTouches.splice(n, 1);
+    }
+  }
+  const wheel = e.target.closest("#steering-pad, #cabin-wheel");
+  if (wheel) {
+    if (wheelDrag || !canOperate()) return;
+    e.preventDefault();
+    const box = wheel.getBoundingClientRect();
+    const point = wheelPoint(e, box);
+    touchSteering = car.steer / maxRoadSteer;
+    wheelDrag = { id: e.pointerId, box, angle: point.angle, hub: point.radius < 0.43, start: touchSteering, x: e.clientX };
+    captureControl(e);
+    return;
+  }
+  const button = e.target.closest("button");
+  if (!button) {
+    if (ready && view === "front" && phase !== "paused" && !dialog.open && !headDrag && viewport.contains(e.target)) {
       e.preventDefault();
-      touchActions.set(e.pointerId, { dataset: { ...action.dataset }, bounds: action.getBoundingClientRect() });
-      captureControl(e.pointerId);
+      const box = viewport.getBoundingClientRect();
+      headDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, startX: look.x, startY: look.y,
+        width: box.width, height: box.height, moved: false };
+      captureControl(e);
+    }
+    return;
+  }
+  if (!button.dataset.hold) {
+    // WebKit may omit a native click for a second finger while a pedal is held.
+    if (e.pointerType === "touch" && (!e.isPrimary || pointers.size || wheelDrag || headDrag) &&
+        !button.disabled && panel.contains(button) && (button.dataset.act || button.dataset.view || button.dataset.nav)) {
+      e.preventDefault();
+      touchActions.set(e.pointerId, { dataset: { ...button.dataset }, bounds: button.getBoundingClientRect() });
+      captureControl(e);
     }
     return;
   }
@@ -1185,15 +1272,39 @@ document.addEventListener("pointerdown", (e) => {
   const which = button.dataset.hold;
   if (which === "brake") brakeLock = false;
   pointers.set(e.pointerId, which);
-  // Capture on a stable element; the coach's action can change when a step completes.
-  captureControl(e.pointerId);
-  if (which === "gas" && brakeLock)
-    message("ปล่อยเบรกเท้าที่ค้างไว้ก่อนเร่งรถ");
+  captureControl(e);
+  if (which === "gas" && brakeLock) message("ปล่อยเบรกเท้าที่ค้างไว้ก่อนเร่งรถ");
   updateUI();
 });
-document.addEventListener("pointerup", releasePointer);
-document.addEventListener("pointercancel", releasePointer);
-panel.addEventListener("lostpointercapture", releasePointer);
+for (const type of ["pointerup", "pointercancel"]) window.addEventListener(type, releasePointer, true);
+panel.addEventListener("lostpointercapture", (e) => {
+  // Ignore the old element relinquishing implicit capture to this stable panel.
+  if (e.target === panel) releasePointer(e);
+});
+// Touch identifiers and pointer IDs are different on WebKit. Associate them at
+// contact so an interrupted pedal can release while a second finger still steers.
+window.addEventListener("touchstart", (e) => {
+  for (const touch of e.changedTouches) {
+    let closest, distance = 8;
+    for (const point of touchPointers.values()) {
+      const gap = Math.hypot(point.x - touch.clientX, point.y - touch.clientY);
+      if (point.contact === null && gap < distance) { closest = point; distance = gap; }
+    }
+    if (closest) closest.contact = touch.identifier;
+  }
+}, { capture: true, passive: true });
+function releaseEndedTouches(e) {
+  for (const [id, point] of touchPointers) {
+    const ended = Array.from(e.changedTouches).find(touch => touch.identifier === point.contact);
+    if (ended || e.touches.length === 0) {
+      releasePointer({ pointerId: id, type: ended && e.type === "touchend" ? "pointerup" : "touchcancel",
+        clientX: ended?.clientX, clientY: ended?.clientY });
+    }
+  }
+}
+for (const type of ["touchend", "touchcancel"]) {
+  window.addEventListener(type, releaseEndedTouches, { capture: true, passive: true });
+}
 for (const type of ["contextmenu", "selectstart", "dragstart"]) {
   document.addEventListener(type, (e) => {
     if (e.target.closest("[data-hold], #steering-pad") ||
@@ -1220,6 +1331,7 @@ const shortcut = {
   Digit2: "gear-R",
   Digit3: "gear-N",
   Digit4: "gear-D",
+  KeyV: "hazards",
   KeyZ: "signal-left",
   KeyX: "signal-right",
   KeyM: "mirror",
@@ -1235,7 +1347,7 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     if (panel.classList.contains("fullscreen-fallback"))
       panel.classList.remove("fullscreen-fallback");
-    if (view !== "front") setView("front");
+    if (view !== "front" || look.x || look.y) setView("front");
     else pause();
     return;
   }
@@ -1268,6 +1380,7 @@ function backgroundPause() {
   if (phase === "running") pause();
 }
 window.addEventListener("blur", backgroundPause);
+window.addEventListener("pagehide", backgroundPause);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) backgroundPause();
 });
@@ -1290,33 +1403,24 @@ touchLayout.addEventListener("change", () => {
 window.addEventListener("orientationchange", backgroundPause);
 
 function buildHotspots() {
-  $("#mirror-hotspots").innerHTML = Object.entries(glass)
-    .map(([v, pts]) => {
-      const xs = pts.map((p) => p[0]),
-        ys = pts.map((p) => p[1]),
-        l = Math.min(...xs),
-        r = Math.max(...xs),
-        t = Math.min(...ys),
-        b = Math.max(...ys);
-      return (
-        '<button class="mirror-hotspot" data-view="' +
-        v +
-        '" aria-label="ดู' +
-        viewNames[v] +
-        '" title="' +
-        viewNames[v] +
-        '" style="left:' +
-        l / 8 +
-        "%;top:" +
-        (cabinTop + (cabinHeight * t) / 450) * 100 +
-        "%;width:" +
-        (r - l) / 8 +
-        "%;height:" +
-        (cabinHeight * (b - t)) / 4.5 +
-        '%"></button>'
-      );
-    })
-    .join("");
+  const bounds = (x, y, w, h) =>
+    `left:${x / 8}%;top:${100 * cabinY(y)}%;width:${w / 8}%;height:${100 * (cabinY(h) - cabinY(0))}%`;
+  $("#mirror-hotspots").innerHTML = Object.entries(glass).map(([name, points]) => {
+    const xs = points.map(([x]) => x), ys = points.map(([, y]) => y);
+    const x = Math.max(0, Math.min(...xs)), y = Math.min(...ys);
+    return `<button class="mirror-hotspot" data-view="${name}" aria-label="ดู${viewNames[name]}" title="${viewNames[name]}" style="${bounds(x, y, Math.min(800, Math.max(...xs)) - x, Math.max(...ys) - y)}"></button>`;
+  }).join("");
+  const controls = [
+    ["hazards", "ไฟฉุกเฉิน", 309, 259, 21, 24],
+    ["engine", "สตาร์ตหรือดับเครื่อง", 240, 379, 38, 26],
+    ["parking", "เบรกมือไฟฟ้า", 282, 379, 38, 26],
+    ["belt", "เข็มขัดนิรภัย", 324, 379, 38, 26],
+  ];
+  $("#cabin-controls").innerHTML =
+    `<div id="cabin-wheel" class="cabin-wheel" role="slider" tabindex="0" aria-label="พวงมาลัยรถ" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0" style="${bounds(372, 196, 320, 358)}"></div>` +
+    `<button id="dash-console" class="cabin-control" data-view="console" aria-label="ดูจอกลางรถ" style="${bounds(screen.x, screen.y, screen.width, screen.height)}"></button>` +
+    controls.map(([action, label, x, y, w, h]) =>
+      `<button data-act="${action}" class="cabin-control" aria-label="${label}" title="${label}" aria-pressed="false" style="${bounds(x, y, w, h)}"></button>`).join("");
 }
 function resize() {
   if (!world || !cabin) return;
@@ -1326,6 +1430,18 @@ function resize() {
   world.resize(w, h);
   cabin.resize(w, h, Math.min(devicePixelRatio || 1, 1.8, 1900 / w));
   dirty = true;
+}
+function moveSeat(dt) {
+  const blend = headDrag?.moved || reducedMotion.matches ? 1 : 1 - Math.exp(-dt * 14);
+  let moved = false;
+  for (const key of ["x", "y", "scale"]) {
+    const diff = targetFrame[key] - frame[key];
+    if (!diff) continue;
+    frame[key] = Math.abs(diff) < 0.0005 ? targetFrame[key] : frame[key] + diff * blend;
+    moved = true;
+  }
+  if (moved) $("#seat").style.transform = `translate(${frame.x * 100}%, ${frame.y * 100}%) scale(${frame.scale})`;
+  return moved;
 }
 let lastFrame = 0;
 function animate(ms) {
@@ -1337,6 +1453,11 @@ function animate(ms) {
   const driving = phase === "running";
   const advance = driving && (!dialog.open || modal === "equipment");
   const i = inputs();
+  let observedView = view;
+  if (view === "front" && (look.x || look.y)) {
+    observedView = Math.abs(look.x) > 0.92 && Math.abs(look.y) < 0.5
+      ? (look.x < 0 ? "shoulder-left" : "shoulder-right") : "looking";
+  }
   if (advance) {
     let left = dt;
     while (left > 0 && phase === "running") {
@@ -1349,7 +1470,7 @@ function animate(ms) {
         message("ถึงขอบทางหรือกรวยแล้ว · หยุดรถและถอยออกอย่างช้า ๆ");
         lastAdvice = sessionTime;
       }
-      if (mode === "lesson" && training.tick(step, car, i, view)) {
+      if (mode === "lesson" && training.tick(step, car, i, observedView)) {
         audio.beep(730, 0.095, 0.024);
         if (training.done) {
           phase = "complete";
@@ -1374,17 +1495,20 @@ function animate(ms) {
       lastAdvice = sessionTime;
     }
   }
+  const movingHead = moveSeat(dt);
   const traffic = mode === "lesson" ? training.traffic : null;
   const pose = [
     view,
+    look.x.toFixed(3), look.y.toFixed(3), car.gear,
+    (car.signal || car.hazards) && flashOn(time),
     traffic?.x.toFixed(2),
     car.x.toFixed(3),
     car.z.toFixed(3),
     car.yaw.toFixed(5),
   ].join("|");
-  if (dirty || pose !== poseKey) {
+  if (dirty || movingHead || pose !== poseKey) {
     world.setTraffic(traffic);
-    world.render(car, view, time, dirty);
+    world.render(car, view, time, dirty, look, frame);
     poseKey = pose;
   }
   const dash = [
@@ -1395,10 +1519,17 @@ function animate(ms) {
     car.gear,
     car.engine,
     car.signal,
-    car.signal ? Math.floor(time * 2.8) : 0,
+    car.hazards, car.parking, car.belt,
+    car.signal || car.hazards ? flashOn(time) : false,
+    car.x.toFixed(1), car.z.toFixed(1), car.yaw.toFixed(2),
   ].join("|");
-  if (dirty || dash !== cabinKey) {
-    cabin.draw(car, view, time);
+  if (dirty || movingHead || dash !== cabinKey) {
+    cabin.draw(car, view, time, frame);
+    panel.classList.toggle("indicators-lit", Boolean(car.signal || car.hazards) && flashOn(time));
+    const wheelValue = String(Math.round(100 * car.steer / maxRoadSteer));
+    wheelPad.setAttribute("aria-valuenow", wheelValue);
+    $("#cabin-wheel").setAttribute("aria-valuenow", wheelValue);
+    wheelRim.style.transform = "rotate(" + car.wheelAngle + "rad)";
     cabinKey = dash;
   }
   dirty = false;
@@ -1422,8 +1553,8 @@ function firstFrame() {
   world.setTarget(mode === "lesson" ? lessons[index].target : null);
   world.setTraffic(mode === "lesson" ? training.traffic : null);
   resize();
-  world.render(car, view, 0, true);
-  cabin.draw(car, view, 0);
+  world.render(car, view, 0, true, look, frame);
+  cabin.draw(car, view, 0, frame);
 }
 async function init() {
   buildHotspots();

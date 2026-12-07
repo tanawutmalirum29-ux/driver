@@ -69,7 +69,7 @@ export class CarAudio {
       now,
       0.07,
     );
-    if (car.signal && now >= this.nextTick) {
+    if ((car.signal || car.hazards) && now >= this.nextTick) {
       this.beep(700, 0.034, 0.021);
       this.nextTick = now + 0.68;
     }

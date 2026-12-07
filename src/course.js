@@ -22,6 +22,7 @@ export const targets = {
   stop: { x: -2.7, z: 20, w: 4, d: 9, label: "STOP" },
   turn: { x: -28, z: -39.3, w: 11, d: 4.3, label: "STOP" },
   line: { x: -2.7, z: -32.4, w: 4.8, d: 2.65, label: "STOP" },
+  refuge: { x: 16, z: 17, w: 4, d: 7, label: "STOP" },
   bay: { x: 16, z: 40.9, w: 3.6, d: 7, label: "P" },
 };
 

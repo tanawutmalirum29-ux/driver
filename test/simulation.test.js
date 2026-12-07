@@ -232,3 +232,55 @@ test("mirror observation must be continuous rather than accumulated from brief t
   wait(0.35, { brake: true }, "rear");
   assert.equal(training.seen.has("rear"), true);
 });
+
+test("hazards flash both sides independently of ignition and preserve the selected stalk", () => {
+  const car = new Vehicle({ signal: "left" });
+  assert.ok(car.indicating("left"));
+  assert.equal(car.indicating("right"), false);
+  car.hazards = true;
+  assert.equal(car.engine, false);
+  assert.ok(car.indicating("left") && car.indicating("right"));
+  car.hazards = false;
+  assert.ok(car.indicating("left") && !car.indicating("right"));
+});
+
+test("sustained pace resets outside the speed band and finishes with a real stop", () => {
+  const { car, training, scan, wait, until } = session(5);
+  scan(["rear"]);
+  assert.equal(training.step, 1);
+  until(() => car.kmh > 7.5, { gas: true });
+  wait(0.5);
+  assert.ok(training.paceTime > 0);
+  wait(1, { brake: true });
+  assert.equal(training.paceTime, 0);
+  until(() => training.step === 2, () => ({ gas: car.kmh < 7.5 }));
+  until(() => car.z < 22, () => ({ gas: car.kmh < 8 }));
+  wait(1, { brake: true });
+  assert.ok(training.done && car.stopped);
+});
+
+test("breakdown exercise requires a stop in the refuge, hazards and secure parking", () => {
+  const { car, training, until, wait, tick } = session(6);
+  wait(0.5, { brake: true });
+  assert.equal(training.step, 0);
+  until(() => car.z < 18.3, () => ({ gas: car.kmh < 8 }));
+  wait(1, { brake: true });
+  assert.equal(training.step, 1);
+  car.signal = "left";
+  tick({ brake: true });
+  assert.equal(training.step, 1);
+  car.hazards = true;
+  tick({ brake: true });
+  assert.equal(training.step, 2);
+  car.handbrake(true);
+  car.shift("P", true);
+  tick({ brake: true });
+  assert.equal(training.step, 3);
+  car.ignition(true);
+  car.hazards = false;
+  tick();
+  assert.equal(training.done, false);
+  car.hazards = true;
+  tick();
+  assert.ok(training.done);
+});

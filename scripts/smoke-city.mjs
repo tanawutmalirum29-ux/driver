@@ -147,9 +147,11 @@ async function driveElevatedStart(page, label) {
     }, start);
   } finally { await page.keyboard.up("w"); }
   await page.keyboard.down("s");
-  await page.waitForFunction(() => Number(document.querySelector("#speed").textContent) === 0);
+  await page.waitForFunction(() => Number(document.querySelector("#viewport").dataset.carStopped) === 1);
   await page.keyboard.press("1");
+  await page.waitForFunction(() => document.querySelector("#gear").textContent === "P");
   await page.keyboard.press("h");
+  await page.waitForFunction(() => Number(document.querySelector("#viewport").dataset.carParking) === 1);
   await page.keyboard.up("s");
   const stopped = (await state(page)).car;
   assert.ok(gap(stopped, start) > 2, label + " car must move through its driveable surface");
@@ -199,9 +201,11 @@ async function walkingJourney(page, name) {
     assert.equal((await state(page)).mode, "driving", "Exiting a moving car must be rejected");
   } finally { await page.keyboard.up("w"); }
   await page.keyboard.down("s");
-  await page.waitForFunction(() => Number(document.querySelector("#speed").textContent) === 0);
+  await page.waitForFunction(() => Number(document.querySelector("#viewport").dataset.carStopped) === 1);
   await page.keyboard.press("1");
+  await page.waitForFunction(() => document.querySelector("#gear").textContent === "P");
   await page.keyboard.press("h");
+  await page.waitForFunction(() => Number(document.querySelector("#viewport").dataset.carParking) === 1);
   await page.keyboard.up("s");
 }
 

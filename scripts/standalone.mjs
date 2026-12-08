@@ -6,7 +6,6 @@ import { build } from "vite";
 const root = new URL("../", import.meta.url);
 const media = [
   "asphalt.webp",
-  "cockpit.webp",
   "facade.webp",
   "grass.webp",
   "palm.webp",

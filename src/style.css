@@ -330,9 +330,6 @@ h1 {
 .viewport canvas {
   z-index: 1;
 }
-#cabin {
-  z-index: 2;
-}
 .scene-ready .scene-poster {
   visibility: hidden;
 }
@@ -426,11 +423,10 @@ h1 {
   color: #d1d2d4;
   box-shadow: none;
 }
-/* The cabin, live feeds and physical controls move together as the driver leans. */
+/* Accessible hit regions use the projected corners of physical cabin surfaces. */
 .seat {
   position: absolute;
   inset: 0;
-  transform-origin: center;
   z-index: 3;
   pointer-events: none;
 }
@@ -480,7 +476,7 @@ h1 {
   inset: 0;
   width: 100%;
   height: 100%;
-  z-index: 3;
+  z-index: 2;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -2153,3 +2149,7 @@ dialog::backdrop {
 }
 .startup-status strong { font-size: 1rem; }
 .startup-status p { margin: 8px 0; font-size: .85rem; }
+
+#frame-stats { position: absolute; top: 100%; right: 0; margin-top: 4px; padding: 3px 7px; border-radius: 4px; background: #17232be6; color: #ddede8; white-space: nowrap; font: 11px/1.4 monospace; pointer-events: none; }
+.view-tools { position: relative; }
+.mirror-hotspot { background: transparent; }

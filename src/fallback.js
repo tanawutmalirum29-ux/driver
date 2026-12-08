@@ -1,19 +1,82 @@
 import { assetUrl } from "./assets.js";
 // Perspective renderer for devices that cannot create a WebGL2 context.
 import { cones, roads, targets, crosswalkPaint, pedestrianStride } from "./course.js";
-import { cameraMounts, displaySurfaces, cabinY } from "./cabin-layout.js";
+import { CanvasTexture, PerspectiveCamera } from "three";
+import { createRig, localProjection, positionFeed, projectSurface, surfaces } from "./cabin-layout.js";
+import { createCockpit } from "./cockpit.js";
+import { softwareCabin } from "./software-cabin.js";
+import { frameMeter } from "./render-quality.js";
 
 export async function createFallback(canvas) {
   const ctx = canvas.getContext("2d");
   const pictures = await Promise.all(
-    ["sky", "tree"].map(async (name) => {
+    ["sky", "tree", "asphalt", "grass"].map(async (name) => {
       const i = new Image();
       i.src = assetUrl(name + ".webp");
       await i.decode();
       return i;
     }),
   );
-  const [sky, tree] = pictures;
+  const [sky, tree, asphalt, grass] = pictures;
+  const albedo = [asphalt, grass].map((img) => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 128;
+    const g = c.getContext("2d", { willReadFrequently: true });
+    g.drawImage(img, 0, 0, 128, 128);
+    return g.getImageData(0, 0, 128, 128).data;
+  });
+  const strips = roads.map((r) => [r.x - r.w / 2, r.x + r.w / 2, r.z - r.d / 2, r.z + r.d / 2]);
+  const grounds = new WeakMap();
+  // Intersect pixel rays with asphalt in world space. The same stationary road
+  // texture therefore moves under both the driver and the reversing camera.
+  function terrain(ctx, w, h, camera) {
+    let sheet = grounds.get(ctx);
+    if (!sheet || sheet.image.width !== w || sheet.image.height !== h) {
+      const tile = document.createElement("canvas");
+      tile.width = w;
+      tile.height = h;
+      const brush = tile.getContext("2d");
+      sheet = { tile, brush, image: brush.createImageData(w, h) };
+      grounds.set(ctx, sheet);
+    }
+    const e = camera.matrixWorld.elements,
+      p = camera.projectionMatrix.elements,
+      px = sheet.image.data;
+    const du = 2 / (w * p[0]),
+      u0 = (1 / w - 1 + p[8]) / p[0];
+    px.fill(0);
+    for (let y = 0; y < h; y++) {
+      const v = (1 - ((y + 0.5) * 2) / h + p[9]) / p[5];
+      let dx = e[0] * u0 + e[4] * v - e[8],
+        dy = e[1] * u0 + e[5] * v - e[9],
+        dz = e[2] * u0 + e[6] * v - e[10];
+      if (dy >= 0 && dy + e[1] * du * w >= 0) continue;
+      for (let x = 0; x < w; x++, dx += e[0] * du, dy += e[1] * du, dz += e[2] * du) {
+        const t = -e[13] / dy;
+        if (t < camera.near || t > 350) continue;
+        const wx = e[12] + t * dx,
+          wz = e[14] + t * dz;
+        let road = false;
+        for (const s of strips)
+          if (wx >= s[0] && wx <= s[1] && wz >= s[2] && wz <= s[3]) {
+            road = true;
+            break;
+          }
+        const scale = road ? 128 / 5.4 : 128 / 6.5,
+          src = albedo[road ? 0 : 1];
+        const i = ((Math.floor(wx * scale) & 127) + ((Math.floor(wz * scale) & 127) << 7)) * 4,
+          j = (y * w + x) * 4;
+        const fog = Math.min(0.75, t / 310),
+          daylight = road ? 0.85 : 0.91;
+        px[j] = src[i] * daylight * (1 - fog) + 183 * fog;
+        px[j + 1] = src[i + 1] * daylight * (1 - fog) + 194 * fog;
+        px[j + 2] = src[i + 2] * daylight * (1 - fog) + 196 * fog;
+        px[j + 3] = 255;
+      }
+    }
+    sheet.brush.putImageData(sheet.image, 0, 0);
+    ctx.drawImage(sheet.tile, 0, 0);
+  }
   let w = 1,
     h = 1,
     target,
@@ -35,29 +98,22 @@ export async function createFallback(canvas) {
     [10, -32, 8.3],
     [-11, -58, 10],
   );
-  function paint(car, view, x, y, vw, vh, mirrored, eyes, frame) {
+  function paint(ctx, camera, vw, vh) {
     ctx.save();
-    ctx.beginPath();
-    ctx.rect(x, y, vw, vh);
-    ctx.clip();
-    ctx.translate(x, y);
-    if (mirrored) {
-      ctx.translate(vw, 0);
-      ctx.scale(-1, 1);
-    }
-    const mount = cameraMounts[view];
-    const yaw = car.yaw + mount.yaw + (eyes?.yaw ?? 0);
-    const pitch = mount.pitch + (eyes?.pitch ?? 0);
-    const sn = Math.sin(yaw), cs = Math.cos(yaw);
-    const cp = Math.cos(pitch), sp = Math.sin(pitch);
-    const scale = frame?.scale ?? 1;
-    const focal = scale * vw / (2 * Math.tan(mount.fov * Math.PI / 360));
-    const centreY = vh * (0.5 + (frame?.y ?? 0) - mount.shift * scale / 2);
-    const centreX = vw * (0.5 + (frame?.x ?? 0));
+    const e = camera.matrixWorld.elements,
+      inverse = camera.matrixWorldInverse.elements,
+      p = camera.projectionMatrix.elements;
+    const eyeX = e[12],
+      eyeZ = e[14];
+    const yaw = Math.atan2(-e[8], e[10]),
+      cs = Math.cos(yaw),
+      pitch = Math.asin(Math.max(-1, Math.min(1, -e[9])));
+    const focal = (vh * p[5]) / 2,
+      centreX = (vw * (1 - p[8])) / 2,
+      centreY = (vh * (1 + p[9])) / 2;
     const horizon = centreY + focal * Math.tan(pitch);
-    const bodyCos = Math.cos(car.yaw), bodySin = Math.sin(car.yaw);
-    const eyeX = car.x + mount.side * bodyCos + mount.ahead * bodySin;
-    const eyeZ = car.z + mount.side * bodySin - mount.ahead * bodyCos;
+    ctx.fillStyle = "#afc6d3";
+    ctx.fillRect(0, 0, vw, vh);
     const panoramaWidth = focal * 2 * Math.PI,
       panoramaHeight = panoramaWidth * 0.5;
     const scroll = (((yaw / (2 * Math.PI) + 0.32) % 1) + 1) % 1;
@@ -70,35 +126,28 @@ export async function createFallback(canvas) {
         panoramaWidth,
         panoramaHeight,
       );
-    const toCamera = ([wx, wy, wz]) => {
-      const dx = wx - eyeX,
-        dz = wz - eyeZ;
-      const forward = dx * sn - dz * cs;
-      const up = wy - mount.height;
-      return [dx * cs + dz * sn, up * cp - forward * sp, forward * cp + up * sp];
-    };
-    const project = (p) => [
-      centreX + (focal * p[0]) / p[2],
-      centreY - (focal * p[1]) / p[2],
+    const toCamera = ([x, y, z]) => [
+      inverse[0] * x + inverse[4] * y + inverse[8] * z + inverse[12],
+      inverse[1] * x + inverse[5] * y + inverse[9] * z + inverse[13],
+      -(inverse[2] * x + inverse[6] * y + inverse[10] * z + inverse[14]),
     ];
+    const project = (p) => [centreX + (focal * p[0]) / p[2], centreY - (focal * p[1]) / p[2]];
     function poly(points, color) {
       const p = points.map(toCamera),
         out = [];
       p.forEach((v, i) => {
         const u = p[(i + p.length - 1) % p.length],
-          hit = v[2] > 0.12 !== u[2] > 0.12;
+          hit = v[2] > camera.near !== u[2] > camera.near;
         if (hit) {
-          const t = (0.12 - u[2]) / (v[2] - u[2]);
-          out.push([u[0] + (v[0] - u[0]) * t, u[1] + (v[1] - u[1]) * t, 0.12]);
+          const t = (camera.near - u[2]) / (v[2] - u[2]);
+          out.push([u[0] + (v[0] - u[0]) * t, u[1] + (v[1] - u[1]) * t, camera.near]);
         }
-        if (v[2] > 0.12) out.push(v);
+        if (v[2] > camera.near) out.push(v);
       });
       if (out.length < 3) return;
       ctx.fillStyle = color;
       ctx.beginPath();
-      out
-        .map(project)
-        .forEach(([a, b], i) => (i ? ctx.lineTo(a, b) : ctx.moveTo(a, b)));
+      out.map(project).forEach(([a, b], i) => (i ? ctx.lineTo(a, b) : ctx.moveTo(a, b)));
       ctx.closePath();
       ctx.fill();
     }
@@ -113,8 +162,7 @@ export async function createFallback(canvas) {
         color,
       );
     }
-    ground(0, 0, 350, 350, "#85915f");
-    roads.forEach((r) => ground(r.x, r.z, r.w, r.d, "#777675"));
+    terrain(ctx, vw, vh, camera);
     for (let z = -116; z < 84; z += 8) {
       if (Math.abs(z + 42) > 6) ground(0, z, 0.14, 3.7, "#d7ad4d");
     }
@@ -122,8 +170,7 @@ export async function createFallback(canvas) {
       [-118, -48],
       [-36, 82],
     ])
-      for (const xx of [-5.1, 5.1])
-        ground(xx, (a + b) / 2, 0.12, b - a, "#e3e0d3");
+      for (const xx of [-5.1, 5.1]) ground(xx, (a + b) / 2, 0.12, b - a, "#e3e0d3");
     for (const stripe of crosswalkPaint) ground(stripe.x, stripe.z, stripe.w, stripe.d, "#e8e7e0");
     ground(-2.7, -35.9, 5.1, 0.42, "#e8e7e0");
     if (target) {
@@ -145,25 +192,14 @@ export async function createFallback(canvas) {
     objects.forEach((o) => (o.p = toCamera([o.x, 0, o.z])));
     objects.sort((a, b) => b.p[2] - a.p[2]);
     for (const o of objects) {
-      if (o.p[2] < 0.4) continue;
+      if (o.p[2] < Math.max(camera.near, 0.4)) continue;
       const [xx, yy] = project(o.p),
         scale = focal / o.p[2];
       if (o.kind === "tree")
-        ctx.drawImage(
-          tree,
-          xx - scale * o.h * 0.58,
-          yy - scale * o.h,
-          scale * o.h * 1.16,
-          scale * o.h,
-        );
+        ctx.drawImage(tree, xx - scale * o.h * 0.58, yy - scale * o.h, scale * o.h * 1.16, scale * o.h);
       else if (o.kind === "cone") {
         ctx.fillStyle = "#2e3131";
-        ctx.fillRect(
-          xx - 0.2 * scale,
-          yy - 0.055 * scale,
-          0.4 * scale,
-          0.08 * scale,
-        );
+        ctx.fillRect(xx - 0.2 * scale, yy - 0.055 * scale, 0.4 * scale, 0.08 * scale);
         ctx.beginPath();
         ctx.moveTo(xx - 0.15 * scale, yy);
         ctx.lineTo(xx - 0.025 * scale, yy - 0.7 * scale);
@@ -175,22 +211,18 @@ export async function createFallback(canvas) {
         for (const level of [0.28, 0.49]) {
           ctx.fillStyle = "#f6ecdc";
           const width = (0.32 - level * 0.35) * scale;
-          ctx.fillRect(
-            xx - width / 2,
-            yy - level * scale,
-            width,
-            0.075 * scale,
-          );
+          ctx.fillRect(xx - width / 2, yy - level * scale, width, 0.075 * scale);
         }
       } else if (o.kind === "stopSign") {
         ctx.fillStyle = "#626b69";
         ctx.fillRect(xx - 0.04 * scale, yy - 2.5 * scale, 0.08 * scale, 2.5 * scale);
         ctx.beginPath();
         for (let i = 0; i < 8; i++) {
-          const angle = (i + 0.5) * Math.PI / 4;
+          const angle = ((i + 0.5) * Math.PI) / 4;
           const x = xx + Math.cos(angle) * 0.48 * scale;
           const y = yy - 2.52 * scale + Math.sin(angle) * 0.48 * scale;
-          if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+          if (i) ctx.lineTo(x, y);
+          else ctx.moveTo(x, y);
         }
         ctx.closePath();
         ctx.fillStyle = eyeZ > o.z ? "#be3c32" : "#8a908e";
@@ -216,27 +248,69 @@ export async function createFallback(canvas) {
           ctx.stroke();
         }
         ctx.fillStyle = "#c77b40";
-        ctx.beginPath(); ctx.ellipse(0, -1.14, 0.20, 0.36, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(0, -1.14, 0.2, 0.36, 0, 0, Math.PI * 2);
+        ctx.fill();
         ctx.fillStyle = "#c78f6c";
-        ctx.beginPath(); ctx.arc(0, -1.59, 0.145, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath();
+        ctx.arc(0, -1.59, 0.145, 0, Math.PI * 2);
+        ctx.fill();
         ctx.fillStyle = "#44372e";
-        ctx.beginPath(); ctx.arc(0, -1.62, 0.14, Math.PI, Math.PI * 2); ctx.fill();
+        ctx.beginPath();
+        ctx.arc(0, -1.62, 0.14, Math.PI, Math.PI * 2);
+        ctx.fill();
         ctx.restore();
       } else if (o.kind === "sedan") {
-        const sy = Math.sin(o.yaw), cy = Math.cos(o.yaw);
+        const sy = Math.sin(o.yaw),
+          cy = Math.cos(o.yaw);
         const side = (eyeX - o.x) * cy + (eyeZ - o.z) * sy >= 0 ? 1 : -1;
         const end = (eyeX - o.x) * sy - (eyeZ - o.z) * cy >= 0 ? 1 : -1;
-        const face = (points, color) => poly(points.map(([x, y, ahead]) =>
-          [o.x + x * cy + ahead * sy, y, o.z + x * sy - ahead * cy]), color);
-        face([[side * 0.86, 0.28, -2.1], [side * 0.86, 0.28, 2.1],
-          [side * 0.86, 0.85, 2.1], [side * 0.73, 0.96, 1.08], [side * 0.64, 1.39, 0.43],
-          [side * 0.64, 1.39, -0.62], [side * 0.79, 0.93, -1.42], [side * 0.86, 0.83, -2.1]], "#a7adb1");
-        face([[-0.86, 0.28, end * 2.1], [0.86, 0.28, end * 2.1], [0.86, 0.85, end * 2.1], [-0.86, 0.85, end * 2.1]], "#c3c8ca");
-        face([[-0.77, 0.94, end * 1.13], [0.77, 0.94, end * 1.13],
-          [0.64, 1.38, end * 0.46], [-0.64, 1.38, end * 0.46]], "#526b77");
+        const face = (points, color) =>
+          poly(
+            points.map(([x, y, ahead]) => [o.x + x * cy + ahead * sy, y, o.z + x * sy - ahead * cy]),
+            color,
+          );
+        face(
+          [
+            [side * 0.86, 0.28, -2.1],
+            [side * 0.86, 0.28, 2.1],
+            [side * 0.86, 0.85, 2.1],
+            [side * 0.73, 0.96, 1.08],
+            [side * 0.64, 1.39, 0.43],
+            [side * 0.64, 1.39, -0.62],
+            [side * 0.79, 0.93, -1.42],
+            [side * 0.86, 0.83, -2.1],
+          ],
+          "#a7adb1",
+        );
+        face(
+          [
+            [-0.86, 0.28, end * 2.1],
+            [0.86, 0.28, end * 2.1],
+            [0.86, 0.85, end * 2.1],
+            [-0.86, 0.85, end * 2.1],
+          ],
+          "#c3c8ca",
+        );
+        face(
+          [
+            [-0.77, 0.94, end * 1.13],
+            [0.77, 0.94, end * 1.13],
+            [0.64, 1.38, end * 0.46],
+            [-0.64, 1.38, end * 0.46],
+          ],
+          "#526b77",
+        );
         for (const lamp of [-0.61, 0.61])
-          face([[lamp - 0.16, 0.61, end * 2.11], [lamp + 0.16, 0.61, end * 2.11],
-            [lamp + 0.16, 0.75, end * 2.11], [lamp - 0.16, 0.75, end * 2.11]], end > 0 ? "#faf0cc" : "#ae4440");
+          face(
+            [
+              [lamp - 0.16, 0.61, end * 2.11],
+              [lamp + 0.16, 0.61, end * 2.11],
+              [lamp + 0.16, 0.75, end * 2.11],
+              [lamp - 0.16, 0.75, end * 2.11],
+            ],
+            end > 0 ? "#faf0cc" : "#ae4440",
+          );
       } else {
         const sx = o.x,
           sz = o.z;
@@ -273,48 +347,84 @@ export async function createFallback(canvas) {
     }
     ctx.restore();
   }
+  const rig = createRig(),
+    cabin = createCockpit({ software: true }),
+    raster = softwareCabin(cabin.body);
+  rig.vehicle.add(cabin.body);
+  const meter = frameMeter(0);
+  const feeds = Object.entries(cabin.feeds).map(([name, mesh]) => {
+    const surface = name === "backup" ? surfaces.console : surfaces[name],
+      img = document.createElement("canvas");
+    img.width = name === "backup" ? 206 : 128;
+    img.height = Math.round((img.width * surface.height) / surface.width);
+    const texture = new CanvasTexture(img);
+    cabin.attach(name, texture);
+    return {
+      name,
+      mesh,
+      surface,
+      img,
+      ctx: img.getContext("2d", { willReadFrequently: true }),
+      texture,
+      camera: new PerspectiveCamera(60, 1, 0.025, 450),
+      last: -Infinity,
+      key: null,
+    };
+  });
+  let nextFeed = Infinity;
   return {
+    stats: meter.stats,
+    idle: meter.idle,
+    needsFrame(time) {
+      return time >= nextFeed;
+    },
     resize(width, height) {
-      w = width;
-      h = height;
-      canvas.width = w;
-      canvas.height = h;
+      const scale = Math.min(1, 620 / width, 390 / height);
+      w = canvas.width = Math.max(1, Math.round(width * scale));
+      h = canvas.height = Math.max(1, Math.round(height * scale));
+      for (const f of feeds) f.key = null;
     },
     setTarget(value) {
       target = value;
+      for (const f of feeds) f.key = null;
     },
     setTraffic(value, walker) {
       traffic = value;
       pedestrian = walker;
     },
-    render(car, view, time, force, eyes, frame) {
-      paint(car, "front", 0, 0, w, h, false, eyes, frame);
-      for (const [name, p] of Object.entries(displaySurfaces)) {
-        if (name === "backup" && car.gear !== "R") continue;
-        const points = p.map(([a, b]) => [
-          (0.5 + frame.x + (a / 800 - 0.5) * frame.scale) * w,
-          (0.5 + frame.y + (cabinY(b) - 0.5) * frame.scale) * h,
-        ]);
-        const xx = points.map((q) => q[0]),
-          yy = points.map((q) => q[1]);
-        ctx.save();
-        ctx.beginPath();
-        points.forEach(([a, b], i) =>
-          i ? ctx.lineTo(a, b) : ctx.moveTo(a, b),
-        );
-        ctx.closePath();
-        ctx.clip();
-        paint(
-          car,
-          name,
-          Math.min(...xx),
-          Math.min(...yy),
-          Math.max(...xx) - Math.min(...xx),
-          Math.max(...yy) - Math.min(...yy),
-          true,
-        );
-        ctx.restore();
+    render(car, view, time, force, head, sceneKey) {
+      rig.update(car, head, w / h);
+      cabin.update(car, time);
+      rig.vehicle.updateMatrixWorld(true);
+      const projection = localProjection(rig);
+      nextFeed = Infinity;
+      for (const f of feeds) f.mesh.visible = false;
+      cabin.display.visible = car.gear !== "R";
+      let calls = 0;
+      for (const f of feeds) {
+        if ((f.name === "backup" && car.gear !== "R") || !projectSurface(f.surface, projection)) {
+          f.key = null;
+          continue;
+        }
+        if (!force && f.key === sceneKey) continue;
+        const due = f.last + (f.name === view || f.name === "backup" ? 0.09 : 0.2);
+        if (!force && f.key !== null && time < due) {
+          nextFeed = Math.min(nextFeed, due);
+          continue;
+        }
+        positionFeed(f.camera, f.name, rig);
+        paint(f.ctx, f.camera, f.img.width, f.img.height);
+        if (f.name !== "backup") calls += raster(f.ctx, f.img.width, f.img.height, f.camera);
+        f.texture.needsUpdate = true;
+        f.last = time;
+        f.key = sceneKey;
       }
+      for (const f of feeds) f.mesh.visible = f.name !== "backup" || car.gear === "R";
+      cabin.display.visible = true;
+      paint(ctx, rig.camera, w, h);
+      calls += raster(ctx, w, h, rig.camera);
+      meter.sample(time, calls, false);
+      return projection;
     },
   };
 }

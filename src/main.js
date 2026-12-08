@@ -7,9 +7,8 @@ import { Vehicle, gears, gearNames, maxRoadSteer, steeringRatio, flashOn } from 
 import { Training, lessons } from "./lessons.js";
 import { inBox, targets } from "./course.js";
 import { createWorld } from "./world.js";
-import { glass, screen, cabinY, clamp, seatFrame, isCloseup, glanceDirections,
-  headYawLimit, headPitchLimit, observedDirection } from "./cabin-layout.js";
-import { createCockpit, viewNames, mirrorViews } from "./cockpit.js";
+import { clamp, isCloseup, glanceDirections, observedDirection, viewTarget, easeHead,
+  surfaces, projectSurface, switches, viewNames, mirrorViews } from "./cabin-layout.js";
 import { CarAudio } from "./audio.js";
 
 const touchLayout = matchMedia("(any-pointer: coarse), (max-width: 740px)");
@@ -42,7 +41,6 @@ let mode = "lesson",
 let car,
   training,
   world,
-  cabin,
   ready = false,
   dirty = true,
   brakeLock = false,
@@ -64,9 +62,9 @@ const pressed = new Set(),
 const handledTouches = [];
 const touchPointers = new Map();
 const look = { x: 0, y: 0 };
-const eyes = { yaw: 0, pitch: 0 };
-const frame = { x: 0, y: 0, scale: 1 };
-let targetFrame = { ...frame };
+const head = viewTarget("front", look);
+const hotspots = new Map();
+let diagnostics = new URLSearchParams(location.search).has("diagnostics");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 let wheelDrag = null, headDrag = null;
 let touchSteering = 0;
@@ -162,8 +160,8 @@ function resetSession(newMode = mode, newIndex = index) {
   );
   training = new Training(index);
   view = "front";
-  look.x = look.y = eyes.yaw = eyes.pitch = 0;
-  targetFrame = seatFrame(view);
+  look.x = look.y = 0;
+  Object.assign(head, viewTarget(view, look));
   dirty = true;
   lessonKey = "";
   poseKey = "";
@@ -180,7 +178,6 @@ function setView(next) {
   headDrag = null;
   look.x = glanceDirections[next] ?? 0;
   look.y = 0;
-  targetFrame = seatFrame(next);
   viewport.classList.remove("looking");
   view = next;
   dirty = true;
@@ -195,7 +192,7 @@ function updateView() {
   $("#look-hint").textContent = focused ? "แตะภาพเพื่อกลับ" : panned ? "แตะเพื่อมองหน้า" : car.gear === "R" ? "แตะจอกลางดูกล้องถอย" : "ลากเพื่อหันมอง";
   viewport.classList.toggle("inspecting", focused);
   $("#mirror-hotspots").hidden = focused;
-  $("#cabin-controls").hidden = focused;
+  $("#cabin-controls").hidden = focused && view !== "console";
   $("#leave-view").hidden = !focused;
   $("#inspect-tools").hidden = !focused && !panned;
 }
@@ -1115,6 +1112,10 @@ function handleAction(action) {
     case "close":
       closeModal();
       break;
+    case "performance":
+      diagnostics = !diagnostics;
+      updateDiagnostics();
+      break;
     case "mirror":
       cycleMirror();
       break;
@@ -1161,7 +1162,7 @@ function activateButton(el) {
   }
   if (el.dataset.view) {
     if (modal === "equipment") closeModal();
-    setView(el.dataset.view);
+    setView(isCloseup(view) && view === el.dataset.view ? "front" : el.dataset.view);
   }
 }
 document.addEventListener("click", (e) => {
@@ -1447,45 +1448,45 @@ touchLayout.addEventListener("change", () => {
 window.addEventListener("orientationchange", backgroundPause);
 
 function buildHotspots() {
-  const bounds = (x, y, w, h) =>
-    `left:${x / 8}%;top:${100 * cabinY(y)}%;width:${w / 8}%;height:${100 * (cabinY(h) - cabinY(0))}%`;
-  $("#mirror-hotspots").innerHTML = Object.entries(glass).map(([name, points]) => {
-    const xs = points.map(([x]) => x), ys = points.map(([, y]) => y);
-    const x = Math.max(0, Math.min(...xs)), y = Math.min(...ys);
-    return `<button class="mirror-hotspot" data-view="${name}" aria-label="ดู${viewNames[name]}" title="${viewNames[name]}" style="${bounds(x, y, Math.min(800, Math.max(...xs)) - x, Math.max(...ys) - y)}"></button>`;
-  }).join("");
-  const controls = [
-    ["hazards", "ไฟฉุกเฉิน", 309, 259, 21, 24],
-    ["engine", "สตาร์ตหรือดับเครื่อง", 240, 379, 38, 26],
-    ["parking", "เบรกมือไฟฟ้า", 282, 379, 38, 26],
-    ["belt", "เข็มขัดนิรภัย", 324, 379, 38, 26],
-  ];
+  $("#mirror-hotspots").innerHTML = ["rear", "left", "right"].map(name =>
+    `<button class="mirror-hotspot" data-surface="${name}" data-view="${name}" aria-label="ดู${viewNames[name]}" title="${viewNames[name]}"></button>`).join("");
   $("#cabin-controls").innerHTML =
-    `<div id="cabin-wheel" class="cabin-wheel" role="slider" tabindex="0" aria-label="พวงมาลัยรถ" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0" style="${bounds(372, 196, 320, 358)}"></div>` +
-    `<button id="dash-console" class="cabin-control" data-view="console" aria-label="ดูจอกลางรถ" style="${bounds(screen.x, screen.y, screen.width, screen.height)}"></button>` +
-    controls.map(([action, label, x, y, w, h]) =>
-      `<button data-act="${action}" class="cabin-control" aria-label="${label}" title="${label}" aria-pressed="false" style="${bounds(x, y, w, h)}"></button>`).join("");
+    '<div id="cabin-wheel" data-surface="wheel" class="cabin-wheel" role="slider" tabindex="0" aria-label="พวงมาลัยรถ" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0"></div>' +
+    '<button id="dash-console" data-surface="console" class="cabin-control" data-view="console" aria-label="ดูจอกลางรถ"></button>' +
+    switches.map(([action, label]) =>
+      `<button data-act="${action}" data-surface="${action}" class="cabin-control" aria-label="${label}" title="${label}" aria-pressed="false"></button>`).join("");
+  for (const el of $$("[data-surface]")) hotspots.set(el.dataset.surface, el);
+}
+function placeHotspots(projection) {
+  for (const [name, el] of hotspots) {
+    const points = projectSurface(surfaces[name], projection);
+    el.hidden = !points || (isCloseup(view) && name === "wheel");
+    if (el.hidden) continue;
+    const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+    const x = Math.min(...xs), y = Math.min(...ys), w = Math.max(...xs)-x, h = Math.max(...ys)-y;
+    el.style.left = (100*x)+"%"; el.style.top = (100*y)+"%";
+    el.style.width = (100*w)+"%"; el.style.height = (100*h)+"%";
+    if (name !== "wheel") el.style.clipPath = "polygon(" + points.map(([a,b]) =>
+      (100*(a-x)/w)+"% "+(100*(b-y)/h)+"%").join(",") + ")";
+  }
+}
+function updateDiagnostics() {
+  const line = $("#frame-stats");
+  line.hidden = !diagnostics;
+  $("#performance").setAttribute("aria-pressed", String(diagnostics));
+  if (!diagnostics || !world) return;
+  const { fps, ms, tier, calls, lastDraw } = world.stats;
+  const idle = performance.now() / 1000 - lastDraw > 0.55;
+  line.textContent = (idle ? "พักการเรนเดอร์" : fps ? fps.toFixed(1) + " FPS · " + ms.toFixed(1) + " ms" : "รอเฟรมต่อเนื่อง") +
+    " · " + (viewport.dataset.renderer === "canvas" ? "Canvas" : ["Low","Medium","High"][tier]) + " · " + calls + (viewport.dataset.renderer === "canvas" ? " meshes" : " draws");
+  for (const [name,value] of Object.entries({headYaw:head.yaw,headPitch:head.pitch,headZoom:head.zoom,
+    carYaw:car.yaw,carX:car.x,carZ:car.z,steer:car.steer,frameMs:ms,fps})) viewport.dataset[name] = value.toFixed(5);
 }
 function resize() {
-  if (!world || !cabin) return;
-  const rect = viewport.getBoundingClientRect(),
-    w = Math.max(1, Math.round(rect.width)),
-    h = Math.max(1, Math.round(rect.height));
-  world.resize(w, h);
-  cabin.resize(w, h, Math.min(devicePixelRatio || 1, 1.8, 1900 / w));
+  if (!world) return;
+  const rect = viewport.getBoundingClientRect();
+  world.resize(Math.max(1, Math.round(rect.width)), Math.max(1, Math.round(rect.height)));
   dirty = true;
-}
-function updateCloseup(dt) {
-  const blend = headDrag?.moved || reducedMotion.matches ? 1 : 1 - Math.exp(-dt * 14);
-  let moved = false;
-  for (const key of ["x", "y", "scale"]) {
-    const diff = targetFrame[key] - frame[key];
-    if (!diff) continue;
-    frame[key] = Math.abs(diff) < 0.0005 ? targetFrame[key] : frame[key] + diff * blend;
-    moved = true;
-  }
-  if (moved) $("#seat").style.transform = `translate(${frame.x * 100}%, ${frame.y * 100}%) scale(${frame.scale})`;
-  return moved;
 }
 let lastFrame = 0;
 function animate(ms) {
@@ -1497,11 +1498,10 @@ function animate(ms) {
   const driving = phase === "running";
   const advance = driving && (!dialog.open || modal === "equipment");
   const i = inputs();
-  const blend = headDrag?.moved || reducedMotion.matches ? 1 : 1 - Math.exp(-dt * 17);
-  const yaw = look.x * headYawLimit, pitch = -look.y * headPitchLimit;
-  eyes.yaw = Math.abs(yaw - eyes.yaw) < 0.0005 ? yaw : eyes.yaw + (yaw - eyes.yaw) * blend;
-  eyes.pitch = Math.abs(pitch - eyes.pitch) < 0.0005 ? pitch : eyes.pitch + (pitch - eyes.pitch) * blend;
-  const observedView = observedDirection(view, eyes);
+  const target = viewTarget(view, look);
+  easeHead(head, target, dt, reducedMotion.matches);
+  const aimed = !isCloseup(view) || (Math.abs(head.yaw-target.yaw)<0.09 && Math.abs(head.pitch-target.pitch)<0.08);
+  const observedView = aimed ? observedDirection(view, head) : "looking";
   if (advance) {
     let left = dt;
     while (left > 0 && phase === "running") {
@@ -1541,23 +1541,17 @@ function animate(ms) {
       lastAdvice = sessionTime;
     }
   }
-  const zooming = updateCloseup(dt);
   const traffic = mode === "lesson" ? training.traffic : null;
   const pedestrian = mode === "lesson" ? training.pedestrian : null;
   const pose = [
     view,
-    eyes.yaw.toFixed(4), eyes.pitch.toFixed(4), car.gear,
+    head.yaw.toFixed(4), head.pitch.toFixed(4), head.x.toFixed(4), head.y.toFixed(4), head.z.toFixed(4), head.zoom.toFixed(4), car.gear,
     (car.signal || car.hazards) && flashOn(time),
     traffic?.x.toFixed(2), traffic?.z.toFixed(2), pedestrian?.x.toFixed(2),
     car.x.toFixed(3),
     car.z.toFixed(3),
     car.yaw.toFixed(5),
   ].join("|");
-  if (dirty || zooming || pose !== poseKey) {
-    world.setTraffic(traffic, pedestrian);
-    world.render(car, view, time, dirty, eyes, frame);
-    poseKey = pose;
-  }
   const dash = [
     view,
     car.steer.toFixed(3),
@@ -1570,8 +1564,13 @@ function animate(ms) {
     car.signal || car.hazards ? flashOn(time) : false,
     car.x.toFixed(1), car.z.toFixed(1), car.yaw.toFixed(2),
   ].join("|");
-  if (dirty || zooming || dash !== cabinKey) {
-    cabin.draw(car, time, frame);
+  if (dirty || world.needsFrame(time) || pose !== poseKey || dash !== cabinKey) {
+    world.setTraffic(traffic, pedestrian);
+    const projection = world.render(car, view, time, dirty, head, pose);
+    if (dirty || pose !== poseKey) placeHotspots(projection);
+    poseKey = pose;
+  } else world.idle();
+  if (dirty || dash !== cabinKey) {
     panel.classList.toggle("indicators-lit", Boolean(car.signal || car.hazards) && flashOn(time));
     const wheelValue = String(Math.round(100 * car.steer / maxRoadSteer));
     wheelPad.setAttribute("aria-valuenow", wheelValue);
@@ -1582,6 +1581,7 @@ function animate(ms) {
   dirty = false;
   if (time - lastUI > 0.1) {
     updateUI();
+    updateDiagnostics();
     lastUI = time;
   }
   if (time - lastSound > 0.1) {
@@ -1600,13 +1600,11 @@ function firstFrame() {
   world.setTarget(mode === "lesson" ? training.target : null);
   world.setTraffic(mode === "lesson" ? training.traffic : null, mode === "lesson" ? training.pedestrian : null);
   resize();
-  world.render(car, view, 0, true, eyes, frame);
-  cabin.draw(car, 0, frame);
+  placeHotspots(world.render(car, view, 0, true, head, ""));
 }
 async function init() {
   buildHotspots();
   resetSession();
-  cabin = await withLoadTimeout(createCockpit($("#cabin")), "Cockpit");
   const manager = new LoadingManager();
   const loaded = new Promise((resolve) => {
     manager.onLoad = resolve;
@@ -1617,6 +1615,7 @@ async function init() {
     firstFrame();
     viewport.dataset.renderer = "webgl";
   } catch (error) {
+    world?.dispose?.();
     console.warn("DriveLab: switching to Canvas renderer", error);
     $("#startup-detail").textContent = "กำลังเปิดโหมดแสดงผลสำรองสำหรับอุปกรณ์นี้";
     const fresh = document.createElement("canvas");
@@ -1642,6 +1641,7 @@ async function init() {
   });
   new ResizeObserver(resize).observe(viewport);
   updateUI(true);
+  updateDiagnostics();
   requestAnimationFrame(animate);
 }
 $("#startup-retry").addEventListener("click", () => location.reload());

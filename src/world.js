@@ -1,10 +1,11 @@
 import { assetUrl } from "./assets.js";
 import * as THREE from "three";
-import { flashOn } from "./vehicle.js";
 import { roads, cones, targets, crosswalkPaint, pedestrianStride } from "./course.js";
-import { cameraMounts, displaySurfaces, cabinTop, cabinHeight } from "./cabin-layout.js";
+import { createRig, localProjection, positionFeed, projectSurface, surfaces } from "./cabin-layout.js";
+import { createCockpit } from "./cockpit.js";
+import { frameMeter } from "./render-quality.js";
 
-const deg = THREE.MathUtils.radToDeg;
+
 
 function canvasTexture(w, h, paint) {
   const c = document.createElement("canvas");
@@ -909,31 +910,6 @@ function createPedestrian(scene) {
   };
 }
 
-function cameraPose(camera, car, view, aspect, eyes, frame) {
-  const mount = cameraMounts[view];
-  const cs = Math.cos(car.yaw), sn = Math.sin(car.yaw);
-  camera.position.set(
-    car.x + mount.side * cs + mount.ahead * sn,
-    mount.height,
-    car.z + mount.side * sn - mount.ahead * cs,
-  );
-  camera.rotation.order = "YXZ";
-  camera.rotation.y = -(car.yaw + mount.yaw + (eyes?.yaw ?? 0));
-  camera.rotation.x = mount.pitch + (eyes?.pitch ?? 0);
-  camera.aspect = aspect;
-  camera.fov = deg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(mount.fov) / 2) / aspect));
-  camera.updateProjectionMatrix();
-  const matrix = camera.projectionMatrix.elements;
-  matrix[9] -= mount.shift;
-  if (frame) {
-    matrix[0] *= frame.scale;
-    matrix[5] *= frame.scale;
-    matrix[8] = matrix[8] * frame.scale - 2 * frame.x;
-    matrix[9] = matrix[9] * frame.scale + 2 * frame.y;
-  }
-  camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
-}
-
 export function createWorld(canvas, loadManager) {
   const touchDevice = matchMedia("(pointer: coarse)").matches;
   const renderer = new THREE.WebGLRenderer({
@@ -954,6 +930,12 @@ export function createWorld(canvas, loadManager) {
     tex.mapping = THREE.EquirectangularReflectionMapping;
     tex.colorSpace = THREE.SRGBColorSpace;
     scene.background = tex;
+    // A small lighting panorama keeps brushed trim and curved leather responsive
+    // to the windows without prefiltering the full-resolution background.
+    const light = canvasTexture(512, 256, (ctx,w,h) => ctx.drawImage(tex.image,0,0,w,h));
+    light.mapping = THREE.EquirectangularReflectionMapping;
+    scene.environment = light;
+    scene.environmentIntensity = 0.38;
   });
   scene.backgroundRotation.y = 1.28;
   scene.add(new THREE.HemisphereLight(0xf3f7ff, 0xbdb198, 1.53));
@@ -977,6 +959,8 @@ export function createWorld(canvas, loadManager) {
   scene.add(sun, sun.target);
   buildGround(scene, loader, renderer);
   scenery(scene, loader);
+  scene.updateMatrixWorld(true);
+  scene.traverse(obj => { if (obj.isMesh) obj.matrixAutoUpdate = false; });
   const targetGroups = Object.fromEntries(
     Object.keys(targets).map((key) => {
       const g = targetMesh(key);
@@ -985,8 +969,6 @@ export function createWorld(canvas, loadManager) {
       return [key, g];
     }),
   );
-  const exterior = sedanExterior();
-  scene.add(exterior);
   const setPedestrian = createPedestrian(scene);
   const otherSedan = sedanExterior();
   scene.add(otherSedan);
@@ -997,96 +979,94 @@ export function createWorld(canvas, loadManager) {
   apron.position.set(23, 0, 5.5);
   apron.receiveShadow = true;
   scene.add(apron);
-  const cam = new THREE.PerspectiveCamera(50, 1, 0.09, 450);
-  const overlayCam = new THREE.OrthographicCamera(0, 1, 1, 0, 0.1, 10);
-  overlayCam.position.z = 2;
-  const mirrorOverlay = new THREE.Scene();
-  const feeds = Object.entries(displaySurfaces).map(([name, edges]) => {
-    const xx = edges.map((p) => p[0]),
-      yy = edges.map((p) => p[1]);
-    const l = Math.min(...xx),
-      r = Math.max(...xx),
-      t = Math.min(...yy),
-      b = Math.max(...yy);
-    const ratio = (r - l) / (b - t);
-    const width = name === "backup" ? 448 : name === "rear" ? 384 : 208;
-    const rt = new THREE.WebGLRenderTarget(width, Math.round(width / ratio));
-    const vertices = edges.map(
-      ([x, y]) =>
-        new THREE.Vector2(x / 800, 1 - (cabinTop + (cabinHeight * y) / 450)),
-    );
-    const shape = new THREE.Shape(vertices);
-    const geometry = new THREE.ShapeGeometry(shape);
-    const pos = geometry.attributes.position,
-      uv = geometry.attributes.uv;
-    for (let i = 0; i < uv.count; i++) {
-      const x = pos.getX(i) * 800,
-        y = ((1 - pos.getY(i) - cabinTop) * 450) / cabinHeight;
-      uv.setXY(i, 1 - (x - l) / (r - l), 1 - (y - t) / (b - t));
-    }
-    const mesh = new THREE.Mesh(
-      geometry,
-      new THREE.MeshBasicMaterial({
-        map: rt.texture,
-        depthTest: false,
-        depthWrite: false,
-        toneMapped: false,
-      }),
-    );
-    mirrorOverlay.add(mesh);
-    return { name, rt, ratio, mesh };
+  const rig = createRig(), cockpit = createCockpit();
+  scene.add(rig.vehicle);
+  rig.vehicle.add(cockpit.body);
+  const meter = frameMeter(touchDevice ? 1 : 2);
+  renderer.info.autoReset = false;
+  const feeds = Object.entries(cockpit.feeds).map(([name, mesh]) => {
+    const surface = name === "backup" ? surfaces.console : surfaces[name];
+    const target = new THREE.WebGLRenderTarget(1, 1);
+    cockpit.attach(name, target.texture);
+    return { name, mesh, surface, target, camera: new THREE.PerspectiveCamera(60, 1, 0.02, 450),
+      updated: -Infinity, revision: -1, visible: false };
   });
-  let width = 1, height = 1, lastMirrors = -Infinity;
+  let width = 1, height = 1, projection, nextFeed = Infinity, revision = 0, feedKey = "";
+  function applyQuality() {
+    const tier = meter.stats.tier;
+    renderer.setPixelRatio(Math.min(devicePixelRatio || 1, [0.85, 1.25, 1.65][tier], [900,1250,1680][tier] / width));
+    renderer.setSize(width, height, false);
+    const shadows = tier > 0;
+    if (renderer.shadowMap.enabled !== shadows) {
+      renderer.shadowMap.enabled = shadows;
+      renderer.shadowMap.needsUpdate = shadows;
+    }
+    for (const feed of feeds) {
+      const base = feed.name === "backup" ? 448 : feed.name === "rear" ? 384 : 256;
+      const w = Math.round(base * [0.50, 0.75, 1][tier]);
+      feed.target.setSize(w, Math.max(16, Math.round(w * feed.surface.height / feed.surface.width)));
+      feed.revision = -1;
+    }
+    nextFeed = 0;
+  }
   return {
-    resize(w, h) {
-      width = w;
-      height = h;
-      renderer.setPixelRatio(
-        Math.min(devicePixelRatio || 1, touchDevice ? 1.35 : 1.65, 1450 / w),
-      );
-      renderer.setSize(w, h, false);
-      lastMirrors = -Infinity;
-    },
+    stats: meter.stats,
+    idle: meter.idle,
+    needsFrame(time) { return time >= nextFeed; },
+    resize(w, h) { width = w; height = h; applyQuality(); },
     setTraffic(position, pedestrian) {
       setPedestrian(pedestrian);
       otherSedan.position.set(position?.x ?? 23, 0.03, position?.z ?? 5.7);
       otherSedan.rotation.y = -(position?.yaw ?? 1.22);
     },
     setTarget(target) {
-      for (const [key, g] of Object.entries(targetGroups))
-        g.visible = key === target;
-      lastMirrors = -Infinity;
+      for (const [key, g] of Object.entries(targetGroups)) g.visible = key === target;
+      revision++;
     },
-    render(car, view, time, force, eyes, frame) {
-      exterior.position.set(car.x, 0, car.z);
-      exterior.rotation.y = -car.yaw;
-      exterior.userData.indicators.forEach((lamps, i) => {
-        lamps.visible = flashOn(time) && car.indicating(i === 0 ? "left" : "right");
-      });
-      for (const feed of feeds) {
-        feed.mesh.visible = feed.name !== "backup" || car.gear === "R";
-        if (!feed.mesh.visible) continue;
-        // Focused mirrors and the reversing camera track every change in pose.
-        if (!force && feed.name !== view && feed.name !== "backup" && time - lastMirrors < 0.125) continue;
-        exterior.visible = feed.name !== "backup";
-        cameraPose(cam, car, feed.name, feed.ratio);
-        renderer.setRenderTarget(feed.rt);
-        renderer.render(scene, cam);
+    render(car, view, time, force, head, sceneKey) {
+      rig.update(car, head, width / height);
+      cockpit.update(car, time);
+      rig.vehicle.updateMatrixWorld(true);
+      projection = localProjection(rig);
+      if (feedKey !== sceneKey || force) { revision++; feedKey = sceneKey; }
+      nextFeed = Infinity;
+      let renderedFeed = false;
+      renderer.info.reset();
+      for (const f of feeds) f.mesh.visible = false;
+      cockpit.display.visible = car.gear !== "R";
+      // Render the stalest visible mirror first to spread GPU work between frames.
+      feeds.sort((a,b)=>a.updated-b.updated);
+      for (const f of feeds) {
+        const active = f.name !== "backup" || car.gear === "R";
+        const visible = active && !!projectSurface(f.surface, projection);
+        const entered = visible && !f.visible;
+        f.visible = visible;
+        if (!visible || (!entered && f.revision === revision)) continue;
+        const hz = (f.name === view || f.name === "backup") ? [12,20,30][meter.stats.tier] : [5,9,13][meter.stats.tier];
+        if (!entered && f.revision >= 0) {
+          const due = f.updated + 1 / hz;
+          if (time < due || renderedFeed) { nextFeed = Math.min(nextFeed, due); continue; }
+        }
+        positionFeed(f.camera, f.name, rig);
+        renderer.setRenderTarget(f.target);
+        renderer.render(scene, f.camera);
+        f.updated = time; f.revision = revision; renderedFeed = true;
       }
-      if (force || time - lastMirrors >= 0.125) lastMirrors = time;
-      exterior.visible = false;
-      cameraPose(cam, car, "front", width / height, eyes, frame);
+      for (const f of feeds) f.mesh.visible = f.name !== "backup" || car.gear === "R";
+      cockpit.display.visible = true;
       renderer.setRenderTarget(null);
-      renderer.render(scene, cam);
-      overlayCam.left = 0.5 + (-0.5 - frame.x) / frame.scale;
-      overlayCam.right = overlayCam.left + 1 / frame.scale;
-      overlayCam.bottom = 0.5 + (-0.5 + frame.y) / frame.scale;
-      overlayCam.top = overlayCam.bottom + 1 / frame.scale;
-      overlayCam.updateProjectionMatrix();
-      renderer.autoClear = false;
-      renderer.clearDepth();
-      renderer.render(mirrorOverlay, overlayCam);
-      renderer.autoClear = true;
+      renderer.render(scene, rig.camera);
+      if (meter.sample(time, renderer.info.render.calls)) applyQuality();
+      return projection;
+    },
+    dispose() {
+      const geometry = new Set(), materials = new Set(), textures = new Set();
+      scene.traverse(o => { if (o.geometry) geometry.add(o.geometry); if (o.material) materials.add(o.material); });
+      for (const m of materials) { if (m.map) textures.add(m.map); m.dispose(); }
+      for (const g of geometry) g.dispose();
+      for (const t of textures) t.dispose();
+      for (const f of feeds) f.target.dispose();
+      scene.environment?.dispose(); scene.background?.dispose?.(); sun.shadow.dispose(); renderer.dispose();
     },
   };
 }

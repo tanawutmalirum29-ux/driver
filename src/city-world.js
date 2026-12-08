@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { cityMap, roadSegments, cityAnchors } from "./city-map.js";
+import { cityMap, roadSegments, cityAnchors, nearestRoad, otherStreetAt, sidewalkRuns } from "./city-map.js";
 
 // Street-level detail is instanced by material in spatial chunks. A phone only
 // submits the neighbourhood around the player, rather than the entire city.
@@ -44,10 +44,10 @@ class CityBatches {
     }
     return this.chunks.get(key);
   }
-  put(geo,mat,x,y,z,w,h,d,color,yaw=0) {
+  put(geo,mat,x,y,z,w,h,d,color,yaw=0,pitch=0) {
     const chunk=this.chunk(x,z),key=geo+":"+mat;
     if(!chunk.batches.has(key))chunk.batches.set(key,{geo,mat,entries:[]});
-    chunk.batches.get(key).entries.push({x,y,z,w,h,d,color,yaw});
+    chunk.batches.get(key).entries.push({x,y,z,w,h,d,color,yaw,pitch});
   }
   box(x,y,z,w,h,d,color,yaw=0,mat="solid") {this.put("box",mat,x,y,z,w,h,d,color,yaw);}
   line(a,b,y,width,height,color,mat="solid") {
@@ -61,7 +61,7 @@ class CityBatches {
       for(const {geo,mat,entries} of chunk.batches.values()) {
         const mesh=new THREE.InstancedMesh(this.geometries[geo],this.materials[mat],entries.length);
         entries.forEach((e,i)=>{
-          dummy.position.set(e.x,e.y,e.z);dummy.rotation.set(0,e.yaw,0);dummy.scale.set(e.w,e.h,e.d);dummy.updateMatrix();
+          dummy.position.set(e.x,e.y,e.z);dummy.rotation.set(e.pitch,e.yaw,0,"YXZ");dummy.scale.set(e.w,e.h,e.d);dummy.updateMatrix();
           mesh.setMatrixAt(i,dummy.matrix);mesh.setColorAt(i,color.set(e.color));
         });
         mesh.castShadow=false;mesh.receiveShadow=false;mesh.computeBoundingSphere();mesh.matrixAutoUpdate=false;
@@ -95,7 +95,7 @@ function makeSignAtlas(batches) {
     let i=0;
     for(const [key,s] of labels) {
       const x=(i%columns)*cellW,y=Math.floor(i/columns)*cellH;
-      const palettes={road:["#244c46","#f2efdc"],shop:["#963d32","#fff1cc"],cafe:["#345e60","#f2e7c4"],station:["#256746","#ffffff"],landmark:["#7d5634","#ffedb7"]};
+      const palettes={stop:["#ae3433","#fff6df"],crossing:["#276088","#fff7d9"],road:["#244c46","#f2efdc"],shop:["#963d32","#fff1cc"],cafe:["#345e60","#f2e7c4"],station:["#256746","#ffffff"],landmark:["#7d5634","#ffedb7"]};
       const [bg,fg]=palettes[s.style]??palettes.road;
       c.fillStyle=bg;c.fillRect(x,y,cellW,cellH);
       c.strokeStyle=fg;c.lineWidth=2;c.strokeRect(x+6,y+6,cellW-12,cellH-12);
@@ -112,16 +112,23 @@ function makeSignAtlas(batches) {
 }
 function pointOn(s,t,offset=0) {return {x:s.ax+s.dx*t+s.nx*offset,z:s.az+s.dz*t+s.nz*offset};}
 
-export function createCityWorld(parentScene) {
+export function createCityWorld(parentScene, asphalt) {
   const group=new THREE.Group();group.name="bangkok-city";parentScene.add(group);
   const maps={tower:facade("tower"),apartment:facade("apartment"),shophouse:facade("shophouse")};
   const materials={
+    road:new THREE.MeshLambertMaterial({map:asphalt, color:0xf0f1ed}),
     solid:new THREE.MeshLambertMaterial({color:0xffffff}),
     tower:new THREE.MeshLambertMaterial({map:maps.tower,color:0xffffff,emissiveMap:maps.tower,emissive:0xffdeaa,emissiveIntensity:.03}),
     apartment:new THREE.MeshLambertMaterial({map:maps.apartment,color:0xffffff,emissiveMap:maps.apartment,emissive:0xffd49b,emissiveIntensity:.02}),
     shophouse:new THREE.MeshLambertMaterial({map:maps.shophouse,color:0xffffff,emissiveMap:maps.shophouse,emissive:0xffc77a,emissiveIntensity:.02}),
     glow:new THREE.MeshBasicMaterial({color:0xffffff}),
     water:new THREE.MeshPhongMaterial({color:0xffffff,shininess:65,specular:0x728c8b}),
+  };
+  // Sample in street metres so connected and differently sized instanced
+  // strips (including their circular ends) meet without stretched asphalt.
+  materials.road.onBeforeCompile = shader => {
+    shader.vertexShader = shader.vertexShader.replace("#include <uv_vertex>",
+      "#include <uv_vertex>\n vMapUv = (instanceMatrix * vec4(position, 1.0)).xz / 5.4;");
   };
   const geometries={box:new THREE.BoxGeometry(1,1,1),foliage:new THREE.IcosahedronGeometry(1,1),
     cone:new THREE.ConeGeometry(1,1,6),cylinder:new THREE.CylinderGeometry(1,1,1,10)};
@@ -140,22 +147,23 @@ export function createCityWorld(parentScene) {
     batches.put("cylinder","water",p.x,-.16,p.z,cityMap.riverWidth/2,.10,cityMap.riverWidth/2,"#6d8e8d");
   });
   const mainSegments=roadSegments.filter(s=>s.road.kind!=="soi");
-  const junctions=new Map();
-  for(const s of mainSegments)for(const p of [{x:s.ax,z:s.az},{x:s.bx,z:s.bz}]) {
-    const k=p.x.toFixed(1)+":"+p.z.toFixed(1);if(!junctions.has(k))junctions.set(k,{...p,width:s.width,count:0});
-    junctions.get(k).count++;junctions.get(k).width=Math.max(s.width,junctions.get(k).width);
-  }
   for(const s of roadSegments) {
     const r=s.road,isMain=r.kind!=="soi",half=r.width/2,sidewalk=isMain?3.2:1.5;
     batches.line({x:s.ax,z:s.az},{x:s.bx,z:s.bz},-.06,r.width+sidewalk*2,.08,"#b9b6a9");
-    batches.line({x:s.ax,z:s.az},{x:s.bx,z:s.bz},.032,r.width,.08,r.bridge?"#686f71":"#60686a");
-    for(const side of [-1,1])batches.line(pointOn(s,0,side*(half+sidewalk/2)),pointOn(s,1,side*(half+sidewalk/2)),
-      .035,sidewalk,.14,"#b9b6a9");
+    batches.line({x:s.ax,z:s.az},{x:s.bx,z:s.bz},.032,r.width,.08,r.bridge?"#cad0d0":"#f0f0e9","road");
+    for (const side of [-1,1]) {
+      for (const [start,end] of sidewalkRuns(s,side,sidewalk)) {
+        batches.line(pointOn(s,start,side*(half+sidewalk/2)),pointOn(s,end,side*(half+sidewalk/2)),
+          .035,sidewalk,.14,"#b9b6a9");
+        if (isMain) batches.line(pointOn(s,start,side*(half+.12)),pointOn(s,end,side*(half+.12)),
+          .14,.20,.20,"#e8e1cc");
+      }
+    }
     // Circular road joints prevent visible cracks where two geographic segments
     // meet at an angle; the capsule matches the collision model at junctions.
-    if(isMain){
-      batches.put("cylinder","solid",s.ax,.035,s.az,half,.085,half,"#60686a");
-      batches.put("cylinder","solid",s.bx,.035,s.bz,half,.085,half,"#60686a");
+    {
+      batches.put("cylinder","road",s.ax,.035,s.az,half,.085,half,"#f0f0e9");
+      batches.put("cylinder","road",s.bx,.035,s.bz,half,.085,half,"#f0f0e9");
     }
     for(let distance=10;distance<s.length-8;distance+=isMain?9:13) {
       const t=distance/s.length,p=pointOn(s,t),length=isMain?4.5:3;
@@ -173,13 +181,14 @@ export function createCityWorld(parentScene) {
     // Short red-and-white curb runs at the ends are visually familiar without
     // implying a surveyed parking rule for this simplified street network.
     for(const side of [-1,1]) {
-      const start=pointOn(s,0,side*(half+.12)),end=pointOn(s,1,side*(half+.12));
-      batches.line(start,end,.14,.20,.20,"#e8e1cc");
       for(let at=5;at<Math.min(s.length-5,29);at+=5) {
-        const p=pointOn(s,at/s.length,side*(half+.13));batches.box(p.x,.15,p.z,.22,.22,2.3,"#ac4d42",Math.atan2(s.dx,s.dz));
+        const p=pointOn(s,at/s.length,side*(half+.13));
+        if(otherStreetAt(s,p.x,p.z,1.5))continue;
+        batches.box(p.x,.15,p.z,.22,.22,2.3,"#ac4d42",Math.atan2(s.dx,s.dz));
       }
       for(let at=25;at<s.length-16;at+=47) {
         const p=pointOn(s,at/s.length,side*(half+2.6));
+        if(otherStreetAt(s,p.x,p.z,1))continue;
         batches.box(p.x,3.5,p.z,.16,7,.16,"#4d5957");
         const q=pointOn(s,at/s.length,side*(half+.7));
         batches.line(p,q,7.03,.12,.14,"#4d5957");
@@ -198,7 +207,7 @@ export function createCityWorld(parentScene) {
       }
     }
     const sign=pointOn(s,.16,half+1.8),yaw=Math.atan2(s.dx,s.dz);
-    if(s.length>45) {
+    if(s.length>45 && !otherStreetAt(s,sign.x,sign.z,1)) {
       batches.box(sign.x,2.7,sign.z,.1,5.4,.1,"#586963");
       batches.sign(r.name,sign.x,5.0,sign.z,5.5,1.28,yaw,"road");
     }
@@ -210,22 +219,27 @@ export function createCityWorld(parentScene) {
       for(let at=14;at<s.length;at+=40) {
         for(const side of [-1,1]) {
           const p=pointOn(s,at/s.length,side*(half+2.6));
+          if(otherStreetAt(s,p.x,p.z,1))continue;
           batches.box(p.x,4.2,p.z,.65,8.4,.9,"#aab1a7");
         }
         const p=pointOn(s,at/s.length);batches.box(p.x,8.4,p.z,r.width+5.8,.55,1.3,"#a5afa7",Math.atan2(s.dx,s.dz));
       }
     }
   }
-  // Crossing furniture at named junctions: zebra paint, signals and stop bars.
-  for(const j of junctions.values()) {
-    if(j.count<3)continue;
-    const r=j.width/2;
-    for(const side of [-1,1]) {
-      for(let i=-r+1;i<r;i+=1.2)batches.box(j.x+i,.09,j.z+side*(r+4),.58,.013,2.6,"#ece8d7");
-      batches.box(j.x-r-1.8,2.5,j.z+side*(r+3),.13,5,.13,"#505a55");
-      batches.box(j.x-r-1.8,4.35,j.z+side*(r+3),.38,1.15,.36,"#293735");
-      batches.box(j.x-r-1.8,4.60,j.z+side*(r+3.20),.17,.17,.04,side>0?"#e07652":"#65c294",0,"glow");
-    }
+  for (const {a,b,width,color} of cityMap.details.beams) {
+    const dx=b.x-a.x, dy=b.y-a.y, dz=b.z-a.z;
+    batches.put("box","solid",(a.x+b.x)/2,(a.y+b.y)/2,(a.z+b.z)/2,
+      width,width,Math.hypot(dx,dy,dz),color,Math.atan2(dx,dz),-Math.atan2(dy,Math.hypot(dx,dz)));
+  }
+  for (const {x,y,z} of cityMap.details.lanterns) {
+    batches.put("foliage","glow",x,y,z,.43,.5,.43,"#db5140");
+    batches.put("cylinder","solid",x,y-.49,z,.14,.12,.14,"#dca944");
+    batches.box(x,y-.66,z,.065,.32,.065,"#d4a351");
+  }
+  for (const p of cityMap.paint) batches.box(p.x, .115, p.z, p.w, .012, p.d, p.color, -p.yaw);
+  for (const s of cityMap.signs) {
+    batches.box(s.x, 1.35, s.z, .07, 2.7, .07, "#657169");
+    batches.sign(s.label, s.x, 2.5, s.z, 1.4, .65, -s.yaw, s.style);
   }
   const awnings=["#b8654a","#36797a","#c7a75e","#6e7f63","#8a4f56"];
   cityMap.buildings.forEach((b,i)=>{
@@ -249,13 +263,15 @@ export function createCityWorld(parentScene) {
     }
   });
   function tree(x,z,h=7) {
+    const road = nearestRoad(x,z);
+    if (road.distance <= road.road.width/2+1.5) return;
     batches.box(x,h*.28,z,.35,h*.56,.35,"#786a51");
     batches.put("foliage","solid",x,h*.73,z,h*.34,h*.40,h*.34,"#6d8c61");
   }
   for(const park of cityMap.parks) {
-    batches.box(park.x,.03,park.z,park.w,.12,park.d,"#779664");
-    batches.box(park.x,.11,park.z,park.w-5,.025,3,"#d9d1ac");
-    batches.box(park.x,.11,park.z,3,.025,park.d-5,"#d9d1ac");
+    batches.box(park.x,-.14,park.z,park.w,.10,park.d,"#779664");
+    batches.box(park.x,-.075,park.z,park.w-5,.025,3,"#d9d1ac");
+    batches.box(park.x,-.075,park.z,3,.025,park.d-5,"#d9d1ac");
     for(let x=-park.w/2+7;x<park.w/2;x+=13)for(const z of [-park.d/2+7,park.d/2-7])tree(park.x+x,park.z+z,5.5+(x%4)*.3);
     for(let z=-park.d/2+20;z<park.d/2-10;z+=19)for(const x of [-park.w/2+8,park.w/2-8])tree(park.x+x,park.z+z,7.2);
     for(const offset of [-.27,.27]) {
@@ -362,6 +378,7 @@ export function createCityWorld(parentScene) {
     materials.apartment.emissiveIntensity=night?.42:sunset?.10:.02;
     materials.shophouse.emissiveIntensity=night?.36:sunset?.10:.02;
     materials.solid.color.set(wet?0xc5ced2:night?0xb6c7d3:0xffffff);
+    materials.road.color.set(wet?0xa1b1b5:0xf0f1ed);
     materials.glow.color.set(night?0xfff1c7:0xd8d7bd);
     materials.water.color.set(night?0x3c6471:wet?0x6e838c:sunset?0xc3b0a2:0xffffff);
     signMaterial.color.set(night?0xe5d7b4:0xffffff);rain.visible=wet;
@@ -393,6 +410,8 @@ export function createCityWorld(parentScene) {
         });rainGeo.attributes.position.needsUpdate=true;
       }
       lastTime=time;
+      return rain.visible || Math.hypot(train.position.x-x,train.position.z-z)<260 ||
+        Math.hypot(boat.position.x-x,boat.position.z-z)<210;
     },
     dispose() {
       group.removeFromParent();

@@ -1,4 +1,5 @@
-import { crosswalk, inBox, targets } from "./course.js";
+import { clearsCones, crosswalk, inBox, paceCones, pedestrianStride, stopLineZ, targets } from "./course.js";
+import { cityCanDrive, cityMap } from "./city-map.js";
 
 const mirrors = ["rear", "left", "right"];
 const checked = (state, views) => views.every((view) => state.seen.has(view));
@@ -25,7 +26,7 @@ function turningLesson(side) {
   const signalling = car => car.signal === side && !car.hazards;
   return {
     title: right ? "เลี้ยวขวาให้ทางรถสวน" : "เลี้ยวซ้ายเข้าทางแยก",
-    icon: "turn", minutes: right ? 5 : 4,
+    site: right ? "right-turn" : "left-turn", icon: "turn", minutes: right ? 5 : 4,
     setup: { ...rolling, z: 0 }, target, turn: side,
     trafficRoute: right ? oncomingSedan : null,
     intro: right
@@ -62,6 +63,7 @@ function turningLesson(side) {
 export const lessons = [
   {
     title: "เตรียมพร้อมก่อนออกรถ",
+    site: "cabin",
     icon: "key",
     minutes: 2,
     setup: {},
@@ -95,6 +97,7 @@ export const lessons = [
   },
   {
     title: "ออกตัวและหยุดรถ",
+    site: "start-stop",
     icon: "gauge",
     minutes: 3,
     setup: { ...ready },
@@ -131,6 +134,7 @@ export const lessons = [
   turningLesson("left"),
   {
     title: "หยุดและตรวจทางที่ทางแยก",
+    site: "junction",
     icon: "stop",
     minutes: 3,
     setup: { ...rolling, z: -6 },
@@ -171,9 +175,10 @@ export const lessons = [
   },
   {
     title: "ถอยเข้าช่องและจอดรถ",
+    site: "parking",
     icon: "parking",
     minutes: 4,
-    setup: { ...ready, x: 16, z: 27 },
+    setup: { ...ready, x: 0 },
     target: "bay",
     intro:
       "ช่องจอดอยู่ตรงด้านหลังรถ ตรวจรอบคัน ถอยช้า ๆ เข้าช่อง แล้วจอดรถให้มั่นคง",
@@ -198,8 +203,8 @@ export const lessons = [
         "ใช้จอกลางช่วยกะระยะ สลับดูกระจกและรอบรถ ค่อย ๆ ปล่อยเบรกให้รถถอยตรงด้วยความเร็วเดินเท้า แล้วเหยียบเบรกเมื่อทั้งคันอยู่ในกรอบ",
         (c, s) =>
           stoppedIn(c, "bay") &&
-          Math.abs(c.x - 16) < 0.89 &&
-          Math.abs(c.z - 40.9) < 1.3 &&
+          Math.abs(c.x - targets.bay.x) < 0.89 &&
+          Math.abs(c.z - targets.bay.z) < 1.3 &&
           Math.cos(c.yaw) > 0.97 &&
           s.reverseScan,
       ),
@@ -218,9 +223,10 @@ export const lessons = [
   },
   {
     title: "รักษาความเร็วในช่องกรวย",
+    site: "pace",
     icon: "gauge",
     minutes: 3,
-    setup: { ...rolling, z: 55 },
+    setup: { ...rolling },
     target: "stop",
     intro: "ประคองรถกลางช่องกรวย รักษาความเร็ว 6–10 กม./ชม. ให้ต่อเนื่อง แล้วหยุดในกรอบปลายทาง",
     steps: [
@@ -237,11 +243,12 @@ export const lessons = [
   },
   {
     title: "จอดรถเมื่อรถขัดข้อง",
+    site: "refuge",
     icon: "hazard",
     minutes: 3,
-    setup: { ...rolling, x: 16, z: 34 },
+    setup: { ...rolling, x: 0 },
     target: "refuge",
-    intro: "จำลองรถขัดข้องในลานฝึก เคลื่อนรถเข้าพื้นที่พักรถ เปิดไฟฉุกเฉิน และจอดให้มั่นคง",
+    intro: "คืบเข้าจุดพักรถริมถนนสีลม เปิดไฟฉุกเฉิน และจอดให้มั่นคง",
     steps: [
       step("หยุดในกรอบพื้นที่พักรถ", "W / S",
         "ปล่อยเบรกแล้วคืบเข้ากรอบสีส้มด้านหน้า ใช้เบรกเท้าหยุดรถในกรอบ",
@@ -260,9 +267,10 @@ export const lessons = [
   turningLesson("right"),
   {
     title: "ให้ทางคนข้ามทางม้าลาย",
+    site: "zebra",
     icon: "eye", minutes: 3,
-    setup: { ...rolling, x: -60.5, z: 43 }, target: "crossExit", crossing: true,
-    intro: "มีคนรอข้ามถนนที่วงรอบฝั่งตะวันตก ฝึกชะลอ หยุดเว้นทางให้คนข้าม และตรวจสองฝั่งก่อนออกตัว",
+    setup: { ...rolling, x: -2.5 }, target: "crossExit", crossing: true,
+    intro: "มีคนรอข้ามถนนตรงทางเข้าตลาดจตุจักร ฝึกชะลอ หยุดเว้นทางให้คนข้าม และตรวจสองฝั่งก่อนออกตัว",
     steps: [
       step("ชะลอและหยุดก่อนทางม้าลาย", "W / S",
         "มองคนที่รอริมทาง ผ่อนคันเร่ง ค่อย ๆ เบรกให้หน้ารถหยุดก่อนเส้นสีขาวในช่องของเรา",
@@ -278,7 +286,11 @@ export const lessons = [
         c => c.gear === "D" && stoppedIn(c, "crossExit") && Math.cos(c.yaw) > 0.95),
     ],
   },
-];
+].map(lesson => {
+  const site = cityMap.lessonSites[lesson.site];
+  const start = site.frame.toWorld({ x: -2.7, z: 0, ...lesson.setup });
+  return { ...lesson, site, setup: { ...lesson.setup, ...start } };
+});
 
 export class Training {
   constructor(index) {
@@ -292,15 +304,30 @@ export class Training {
     this.view = "front";
     this.viewHold = 0;
     this.reverseScan = false;
-    this.traffic = this.lesson.trafficRoute ? { ...this.lesson.trafficRoute.start } : null;
-    this.pedestrian = this.lesson.crossing ? { x: crosswalk.startX, z: crosswalk.z } : null;
+    this.frame = this.lesson.site.frame;
+    this.goals = Object.fromEntries(Object.entries(targets).map(([key, box]) =>
+      [key, { ...box, ...this.frame.toWorld(box) }]));
+    this.cones = this.lesson.site.id === "pace" ? paceCones.map(p => this.frame.toWorld(p)) : [];
+    this.trafficLocal = this.lesson.trafficRoute ? { ...this.lesson.trafficRoute.start } : null;
+    this.traffic = this.trafficLocal && this.frame.toWorld(this.trafficLocal);
+    this.pedestrianX = crosswalk.startX;
+    this.pedestrian = this.lesson.crossing ? this.crossingPerson() : null;
     this.crossClear = false;
     this.violation = "";
   }
   get lesson() {
     return lessons[this.index];
   }
+  canDrive(x, z, yaw) {
+    return cityCanDrive(x, z, yaw) && clearsCones(x, z, yaw, this.cones);
+  }
+  crossingPerson() {
+    return { ...this.frame.toWorld({ x: this.pedestrianX, z: crosswalk.z }),
+      stride: pedestrianStride(this.pedestrianX) };
+  }
+  get goal() { return this.goals[this.target]; }
   get target() {
+    if (this.lesson.site.id === "junction" && this.step >= 3) return "through";
     if (this.lesson.turn && this.step <= 3) return "line";
     if (this.lesson.crossing && this.step <= 2) return "crossWait";
     return this.lesson.target;
@@ -327,31 +354,40 @@ export class Training {
     )
       this.reverseScan = true;
   }
-  tick(dt, car, inputs, view) {
+  tick(dt, vehicle, inputs, view) {
     if (this.done || this.violation) return false;
+    // Read the live transmission and pedal state, but judge lane position and
+    // heading relative to this street (including when its heading wraps at π).
+    const car = Object.assign(Object.create(vehicle), this.frame.toLocal(vehicle));
+    if (Math.hypot(car.x, car.z) > 115) {
+      this.violation = "รถออกห่างจากจุดฝึกแล้ว กดฝึกอีกครั้งเพื่อกลับไปเริ่มที่ถนนเดิม";
+      return false;
+    }
     const { trafficRoute, turn, crossing } = this.lesson;
     if (trafficRoute && this.step >= trafficRoute.movesAt) {
       const axis = trafficRoute.axis;
-      this.traffic[axis] = Math.min(trafficRoute.end, this.traffic[axis] + dt * trafficRoute.speed);
-      if (!this.crossClear && this.traffic[axis] >= trafficRoute.clearAt) {
+      this.trafficLocal[axis] = Math.min(trafficRoute.end, this.trafficLocal[axis] + dt * trafficRoute.speed);
+      this.traffic = this.frame.toWorld(this.trafficLocal);
+      if (!this.crossClear && this.trafficLocal[axis] >= trafficRoute.clearAt) {
         this.crossClear = true;
         this.seen.clear();
         this.viewHold = 0;
       }
     }
     if (crossing && this.step >= 1) {
-      this.pedestrian.x = Math.min(crosswalk.endX, this.pedestrian.x + dt * 1.45);
-      this.crossClear = this.pedestrian.x >= crosswalk.endX;
+      this.pedestrianX = Math.min(crosswalk.endX, this.pedestrianX + dt * 1.45);
+      this.pedestrian = this.crossingPerson();
+      this.crossClear = this.pedestrianX >= crosswalk.endX;
     }
     const frontZ = car.z - 2.17 * Math.cos(car.yaw);
     if (turn) {
       const direction = turn === "left" ? -1 : 1;
       if (this.step <= 1 && car.z < -12) {
         this.violation = "รถเข้าใกล้แยกก่อนเตรียมเลี้ยว ลองตรวจกระจกและให้สัญญาณตั้งแต่จุดเริ่ม";
-      } else if (this.step <= 3 && frontZ < -35.92) {
+      } else if (this.step <= 3 && frontZ < stopLineZ) {
         this.violation = this.step < 3 ? "หน้ารถข้ามเส้นหยุดแล้ว ลองผ่อนคันเร่งและเบรกให้เร็วขึ้น"
           : "รถออกจากจุดหยุดก่อนตรวจทางครบ ค้างเบรกให้ทางว่างแล้วตรวจซ้ายขวาอีกครั้ง";
-      } else if (this.step === 4 && car.kmh > 15 && frontZ < -35.9) {
+      } else if (this.step === 4 && car.kmh > 15 && frontZ < stopLineZ) {
         this.violation = "เข้าโค้งเร็วเกินเป้าของแบบฝึก ลองลดความเร็วก่อนเริ่มหมุนพวงมาลัย";
       } else if (this.step >= 4 && (direction * car.x < -7 ||
           (direction * car.x > 9 && direction * (car.z + 42) > 0))) {
@@ -368,7 +404,7 @@ export class Training {
       this.violation = "รถเลยกรอบหลังทางข้ามแล้ว ลองเริ่มเบรกหลังรถพ้นทางม้าลาย";
     }
     if (this.violation) return false;
-    if (this.index === 3 && this.step < 3 && car.z - 2.17 < -35.92) {
+    if (this.index === 3 && this.step < 3 && frontZ < stopLineZ) {
       this.violation =
         this.step < 2
           ? "หน้ารถข้ามเส้นหยุดแล้ว ลองเบรกให้เร็วขึ้นและหยุดหลังเส้นสีขาว"
@@ -376,10 +412,10 @@ export class Training {
       return false;
     }
     if (this.index === 5 && this.step === 1) {
-      const onPace = car.gear === "D" && car.kmh >= 6 && car.kmh <= 10 && Math.abs(car.x + 2.7) < 1.15;
+      const onPace = car.z <= 0 && car.z >= targets.stop.z && car.gear === "D" && car.kmh >= 6 && car.kmh <= 10 && Math.abs(car.x + 2.7) < 1.15;
       this.paceTime = onPace ? this.paceTime + dt : 0;
     }
-    if (this.index === 5 || this.index === 6) {
+    if (this.index === 1 || this.index === 5 || this.index === 6) {
       const goal = targets[this.lesson.target];
       if (car.z < goal.z - goal.d / 2) {
         this.violation = "รถเลยกรอบจอดแล้ว ลองฝึกอีกครั้งและเริ่มเบรกให้เร็วขึ้น";

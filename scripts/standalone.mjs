@@ -6,12 +6,8 @@ import { build } from "vite";
 const root = new URL("../", import.meta.url);
 const media = [
   "asphalt.webp",
-  "facade.webp",
-  "grass.webp",
-  "palm.webp",
   "sedan.webp",
   "sky.webp",
-  "tree.webp",
 ];
 async function asData(file, mime) {
   const data = await readFile(new URL("public/" + file, root));

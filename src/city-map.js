@@ -1,3 +1,6 @@
+import { cityDetails } from "./city-details.js";
+import { buildCitySites } from "./city-sites.js";
+
 // A playable geographic sketch of central Bangkok. Main-road anchors retain
 // their relative compass positions; distance is compressed 1:4, lane widths are
 // intentionally full size. See docs/bangkok-map.md for scope and references.
@@ -139,6 +142,21 @@ function insideBounds(x,z,padding=0) {
 // Short connected loops create a dense walkable local network. These are game
 // streets, not a claim to reproduce the name/geometry of every real Bangkok soi.
 const trunkSegments=makeSegments(roads);
+const lessonStreets = buildCitySites(roads);
+roads.push(...lessonStreets.streets);
+const authoredSegments = makeSegments(lessonStreets.streets);
+function overlapsLessonStreet(segment) {
+  return authoredSegments.some(s => {
+    // Both segments are straight. Sampling by less than half a lane also
+    // reserves space for pavements at the mouths of the new streets.
+    for (let d = 0; d <= segment.length + 5; d += 5) {
+      const t = Math.min(1, d / segment.length);
+      if (distanceToSegment(segment.ax + segment.dx * t, segment.az + segment.dz * t, s).distance <
+          (segment.width + s.width) / 2 + 2) return true;
+    }
+    return false;
+  });
+}
 let soiNumber=0;
 for(const s of trunkSegments) {
   if(s.road.bridge||s.length<85) continue;
@@ -151,6 +169,7 @@ for(const s of trunkSegments) {
       {x:b.x+s.nx*depth*side,z:b.z+s.nz*depth*side},b];
     if(pts.some(p=>riverDistance(p.x,p.z)<riverWidth/2+16||inPark(p.x,p.z,8)||!insideBounds(p.x,p.z,18))) continue;
     const parts=makeSegments([{points:pts,width:8.4}]);
+    if(parts.some(overlapsLessonStreet)) continue;
     if(parts.some(part=>landmarks.some(l=>distanceToSegment(l.x,l.z,part).distance<
       (["mall","market"].includes(l.kind)?26:18))))continue;
     roads.push({id:"soi-"+(++soiNumber),name:s.road.name.replace(/^ถนน/,"")+" · ซอย "+soiNumber,
@@ -181,12 +200,35 @@ function nearby(index,x,z,r=0) {
       for(const item of index.get(a+":"+b)??[]) result.add(item);
   return [...result];
 }
-export function nearestRoad(x,z) {
+export function otherStreetAt(s, x, z, margin = 0) {
+  return nearby(roadIndex,x,z).some(other => other.road !== s.road &&
+    distanceToSegment(x,z,other).distance <= other.width/2 + margin);
+}
+
+// Raised sidewalks and their red/white curbs must leave openings at intersecting streets.
+export function sidewalkRuns(s, side, width) {
+  const offset = side * (s.width/2 + width/2);
+  const count = Math.ceil(s.length / 2), runs = [];
+  let start = null;
+  for (let i=0;i<=count;i++) {
+    const t = (i+.5)/count;
+    const open = i<count && !otherStreetAt(s,s.ax+s.dx*t+s.nx*offset,s.az+s.dz*t+s.nz*offset,width/2);
+    if (open && start === null) start=i/count;
+    if (!open && start !== null) { runs.push([start,i/count]); start=null; }
+  }
+  return runs;
+}
+export function nearestRoad(x,z,yaw) {
   let found=null,best=Infinity;
   const local=nearby(roadIndex,x,z,96), list=local.length?local:roadSegments;
   for(const s of list) {
     const d=distanceToSegment(x,z,s);
-    if(d.distance<best) {best=d.distance;found={...d,id:s.road.id,name:s.road.name,road:s.road,segment:s};}
+    let score = d.distance;
+    if (Number.isFinite(yaw) && d.distance <= s.width/2) {
+      const alignment = Math.abs((Math.sin(yaw)*s.dx - Math.cos(yaw)*s.dz)/s.length);
+      score = d.distance / s.width - 1 - 2*alignment;
+    }
+    if(score<best) {best=score;found={...d,id:s.road.id,name:s.road.name,road:s.road,segment:s};}
   }
   return found;
 }
@@ -274,8 +316,33 @@ for(let x=bounds.minX+45;x<bounds.maxX-45;x+=47) for(let z=bounds.minZ+45;z<boun
     kind:tower?"tower":"apartment",color:(tower?towerColors:shopColors)[Math.floor(random()*(tower?towerColors:shopColors).length)],
     rotation:r.segment.angle,district:area,front:1});
 }
+// Orient each set of zebra stripes across its own approach, including
+// oblique junctions. The same markings are visible through either renderer.
+function junctionPaint() {
+  const junctions = new Map(), paint = [];
+  for (const s of trunkSegments) {
+    for (const end of [0, 1]) {
+      const x = end ? s.bx : s.ax, z = end ? s.bz : s.az;
+      const key = x.toFixed(2) + "," + z.toFixed(2);
+      if (!junctions.has(key)) junctions.set(key, []);
+      junctions.get(key).push({ x, z, yaw: Math.atan2(s.dx, -s.dz) + end * Math.PI, width: s.width });
+    }
+  }
+  for (const arms of junctions.values()) {
+    if (arms.length < 3) continue;
+    const setback = Math.max(...arms.map(a => a.width)) / 2 + 4;
+    for (const {x, z, yaw, width} of arms) {
+      const sin = Math.sin(yaw), cos = Math.cos(yaw);
+      for (let side = -width/2 + 1; side < width/2 - .5; side += 1.35)
+        paint.push({x: x + sin * setback + cos * side, z: z - cos * setback + sin * side,
+          yaw, w: .58, d: 2.8, color: "#e9e6d6"});
+    }
+  }
+  return paint;
+}
 export const cityMap={id:"bangkok",name:"กรุงเทพฯ",description:"กรุงเทพฯ ฉบับย่อ · อิงแนวถนนหลัก",bounds,
-  roads,river,riverWidth,parks,buildings,landmarks,districts,scale:cityScale};
+  roads,river,riverWidth,parks,buildings,landmarks,districts,scale:cityScale,
+  details: cityDetails(trunkSegments), lessonSites:lessonStreets.sites,paint:[...junctionPaint(), ...lessonStreets.paint],signs:lessonStreets.signs};
 
 function onBridge(x,z,radius=0) {
   return nearby(roadIndex,x,z,radius).some(s=>s.road.bridge&&distanceToSegment(x,z,s).distance<=s.width/2+2.0-radius);
@@ -342,7 +409,7 @@ export function findCityRoute(from,toOrDistrictId) {
   const to=typeof toOrDistrictId==="string"?districts.find(d=>d.id===toOrDistrictId):toOrDistrictId;
   if(!to||!from)return [];
   graph??=buildGraph();
-  const start=nearestRoad(from.x,from.z),end=nearestRoad(to.x,to.z);
+  const start=nearestRoad(from.x,from.z,from.yaw),end=nearestRoad(to.x,to.z,to.yaw);
   if(!start||!end)return [];
   if(start.segment===end.segment)return Math.hypot(start.x-end.x,start.z-end.z)<.1
     ? [{x:start.x,z:start.z}] : [{x:start.x,z:start.z},{x:end.x,z:end.z}];

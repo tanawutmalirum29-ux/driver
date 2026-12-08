@@ -252,8 +252,11 @@ async function smoke(
       console.log(name + ": start and resume passed (" + renderer + ")");
       return;
     }
-    // Focus stays within the cockpit, and a tap on the scene exits every mirror.
-    await page.locator(".mode-switch [data-mode=free]").click();
+    // Use the marked urban parking bay to check real rearward motion in the
+    // reversing camera, on both the GPU and fallback paths.
+    await page.locator("nav [data-nav=lessons]").click();
+    await page.locator('#dialog [data-lesson="4"]').click();
+    await page.locator(".mode-switch [data-mode=city]").click();
     if (name === "desktop") assert.equal(renderer, "webgl");
     const parkedMirrors = await checkMirrors(page);
     await page.locator("#dash-console").click();
@@ -302,6 +305,7 @@ async function smoke(
     );
     await page.keyboard.up("d");
     await cameraAt(page, () => Math.abs(+document.querySelector("#viewport").dataset.steer) < 0.005);
+    const reverseStart = await page.locator("#viewport").evaluate(el => [Number(el.dataset.carX), Number(el.dataset.carZ)]);
     const yawBefore = await page.locator("#viewport").getAttribute("data-car-yaw");
     await page.keyboard.up("s");
     await page.keyboard.down("w");
@@ -314,6 +318,10 @@ async function smoke(
       "Head check changed moving-car heading",
     );
     await straight(page);
+    await page.waitForFunction(([x,z]) => {
+      const v = document.querySelector("#viewport").dataset;
+      return Math.hypot(+v.carX-x,+v.carZ-z) >= 7;
+    }, reverseStart);
     await page.keyboard.up("w");
     await page.keyboard.down("s");
     await page.waitForFunction(() => Number(document.querySelector("#speed").textContent) === 0);
@@ -431,7 +439,7 @@ async function touchCockpit(name, engine, size, launch = {}, realTouch = false) 
     await pointer(".touch-brake", "pointerup", 21, 0.5, true);
     await tap("#viewport [data-act=fullscreen]");
     await page.waitForFunction(() => !document.fullscreenElement && !document.querySelector("#screen-panel").classList.contains("fullscreen-fallback"));
-    await tap(".mode-switch [data-mode=free]");
+    await tap(".mode-switch [data-mode=city]");
     const dashBox = await page.locator("#dash-console").boundingBox();
     await pointer("#viewport", "pointerdown", 51, 0.62, true, 0.3);
     await pointer("#viewport", "pointermove", 51, 0.24, true, 0.4);

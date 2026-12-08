@@ -1,3 +1,6 @@
+import { nearestRoad } from "./city-map.js";
+import { goalBrackets } from "./course.js";
+
 // Street-level Canvas renderer for the same Bangkok geography as the GPU scene.
 // Static objects are indexed once; each frame only visits nearby city blocks.
 const palettes = {
@@ -21,7 +24,49 @@ function colorAt(color, light, distance, palette) {
 }
 const lerp = (a, b, t) => a.map((n, i) => n + (b[i] - n) * t);
 
-export function createCanvasCity(map) {
+// Sample the near road in world metres. A low-resolution sheet is enough for
+// asphalt grain, and unlike a screen pattern it also moves in reversing mirrors.
+function asphaltSurface(image) {
+  const tile = document.createElement("canvas");
+  tile.width = tile.height = 128;
+  const brush = tile.getContext("2d");
+  brush.drawImage(image,0,0,128,128);
+  const pixels = brush.getImageData(0,0,128,128).data;
+  const mean = pixels.reduce((sum,v,i) => i%4===0 ? sum+v : sum,0)/(128*128);
+  const sheets = new WeakMap();
+  return (ctx, camera, width, height, palette) => {
+    let sheet = sheets.get(ctx);
+    const w = Math.min(260,width), h = Math.max(1,Math.round(height*w/width));
+    if (!sheet || sheet.tile.width!==w || sheet.tile.height!==h) {
+      const tile = document.createElement("canvas");
+      tile.width=w; tile.height=h;
+      const brush=tile.getContext("2d");
+      sheet={tile,brush,image:brush.createImageData(w,h)};
+      sheets.set(ctx,sheet);
+    }
+    const e=camera.matrixWorld.elements, p=camera.projectionMatrix.elements, data=sheet.image.data;
+    const du=2/(w*p[0]), u0=(1/w-1+p[8])/p[0], color=rgb(palette.road);
+    data.fill(0);
+    for(let y=0;y<h;y++) {
+      const v=(1-(y+.5)*2/h+p[9])/p[5];
+      let dx=e[0]*u0+e[4]*v-e[8], dy=e[1]*u0+e[5]*v-e[9], dz=e[2]*u0+e[6]*v-e[10];
+      if (Math.min(dy,dy+e[1]*du*w)>=0) continue;
+      for(let x=0;x<w;x++,dx+=e[0]*du,dy+=e[1]*du,dz+=e[2]*du) {
+        const t=(.025-e[13])/dy;
+        if(t<camera.near || t>30) continue;
+        const tx=Math.floor((e[12]+dx*t)*128/5.4)&127, tz=Math.floor((e[14]+dz*t)*128/5.4)&127;
+        const shade=(pixels[(tx+tz*128)*4]-mean)*palette.light, i=(x+y*w)*4;
+        data[i]=color[0]+shade;data[i+1]=color[1]+shade;data[i+2]=color[2]+shade;
+        data[i+3]=Math.min(1,(30-t)/12)*220;
+      }
+    }
+    sheet.brush.putImageData(sheet.image,0,0);
+    ctx.drawImage(sheet.tile,0,0,width,height);
+  };
+}
+
+export function createCanvasCity(map, asphalt) {
+  const paintAsphalt = asphaltSurface(asphalt);
   const cellSize = 160, grid = new Map(), strips = [], markers = [];
   const add = (item) => {
     const r = item.radius || 0;
@@ -32,15 +77,27 @@ export function createCanvasCity(map) {
         grid.get(key).push(item);
       }
   };
+  for (const beam of map.details.beams) {
+    const {a,b} = beam;
+    add({ ...beam, type:"beam", x:(a.x+b.x)/2, z:(a.z+b.z)/2, h:a.y+b.y,
+      radius:Math.hypot(a.x-b.x,a.z-b.z,a.y-b.y)/2+1 });
+  }
+  for (const p of map.details.lanterns) add({ ...p, type:"lantern", h:p.y, radius:.6 });
+  for (const stripe of map.paint) add({ ...stripe, type: "paint", radius: Math.hypot(stripe.w, stripe.d) / 2 });
+  for (const sign of map.signs) add({ ...sign, type: "sign", h: 2.7, radius: 2, name: sign.label });
   for (const b of map.buildings) add({ ...b, type: 'building', radius: Math.hypot(b.w, b.d) / 2 });
   for (const landmark of map.landmarks) add({ ...landmark, type: 'landmark', radius: 35 });
+  function parkTree(x,z,h) {
+    const road = nearestRoad(x,z);
+    if (road.distance > road.road.width/2+1.5) add({x,z,h,radius:4,type:"tree"});
+  }
   for (const park of map.parks) {
     // Trees follow the park's actual perimeter, leaving the interior walkable.
     const step = 26;
     for (let x = -park.w / 2 + 8; x < park.w / 2 - 4; x += step)
-      for (const side of [-1, 1]) add({ x: park.x + x, z: park.z + side * (park.d / 2 - 7), h: 6.5, radius: 4, type: 'tree' });
+      for (const side of [-1, 1]) parkTree(park.x+x, park.z+side*(park.d/2-7), 6.5);
     for (let z = -park.d / 2 + 20; z < park.d / 2 - 6; z += step)
-      for (const side of [-1, 1]) add({ x: park.x + side * (park.w / 2 - 7), z: park.z + z, h: 7, radius: 4, type: 'tree' });
+      for (const side of [-1, 1]) parkTree(park.x+side*(park.w/2-7), park.z+z, 7);
   }
   for (const road of map.roads) {
     let signCount = 0;
@@ -82,10 +139,10 @@ export function createCanvasCity(map) {
     return [...found];
   };
 
-  function paint(ctx, camera, width, height, atmosphere = 'daylight', time = 0, car = null) {
+  function paint(ctx, camera, width, height, atmosphere = 'daylight', time = 0, car = null, lesson = null, tier = 2) {
     const palette = palettes[atmosphere] || palettes.daylight;
     const e = camera.matrixWorld.elements, m = camera.matrixWorldInverse.elements, p = camera.projectionMatrix.elements;
-    const eyeX = e[12], eyeY = e[13], eyeZ = e[14], range = Math.min(palette.range, camera.far);
+    const eyeX = e[12], eyeY = e[13], eyeZ = e[14], range = Math.min(palette.range, camera.far, width < 210 ? 215 : [310,425,590][tier]);
     const cx = width * (1 - p[8]) / 2, cy = height * (1 + p[9]) / 2;
     const fx = width * p[0] / 2, fy = height * p[5] / 2;
     const transform = ([x, y, z]) => [m[0] * x + m[4] * y + m[8] * z + m[12],
@@ -103,14 +160,15 @@ export function createCanvasCity(map) {
           if ((da >= 0) !== (db >= 0)) out.push(lerp(a, b, da / (da - db)));
         }
       }
-      if (out.length < 3) return;
+      if (out.length < 3) return false;
       const xy = out.map(project);
-      if (xy.every(q => q[0] < 0) || xy.every(q => q[0] > width) || xy.every(q => q[1] < 0) || xy.every(q => q[1] > height)) return;
-      ctx.beginPath();
+      if (xy.every(q => q[0] < 0) || xy.every(q => q[0] > width) || xy.every(q => q[1] < 0) || xy.every(q => q[1] > height)) return false;
+      if (fill) ctx.beginPath();
       xy.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
       ctx.closePath();
-      ctx.fillStyle = fill; ctx.fill();
+      if (fill) { ctx.fillStyle = fill; ctx.fill(); }
       if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 0.7; ctx.stroke(); }
+      return true;
     }
     const rectangle = (x, z, w, d, y, fill) => polygon([[x-w/2,y,z-d/2],[x+w/2,y,z-d/2],[x+w/2,y,z+d/2],[x-w/2,y,z+d/2]],fill);
     function ribbon(s, half, fill, y = 0.02, offset = 0, start = 0, length = s.length) {
@@ -139,10 +197,25 @@ export function createCanvasCity(map) {
       ribbon(s,map.riverWidth/2+5,'#a29f8c',0.002);
       ribbon(s,map.riverWidth/2,palette.river,0.004);
     }
-    const items = nearby(eyeX, eyeZ, range).filter(o => transform([o.x,0,o.z])[2] > -o.radius);
+    // Cull entire blocks before constructing faces, windows or lane dashes,
+    // especially in the small mirror cameras with an off-axis frustum.
+    const slopeX = Math.max(cx,width-cx)/fx, slopeY = Math.max(cy,height-cy)/fy;
+    const padX = Math.hypot(1,slopeX), padY = Math.hypot(1,slopeY);
+    const items = nearby(eyeX, eyeZ, range).filter(o => {
+      const h = o.h || (o.rail ? 10 : 0);
+      const [x,y,depth] = transform([o.x,h/2,o.z]);
+      const r = o.radius + h/2;
+      return depth + r >= camera.near && Math.abs(x) < depth*slopeX+r*padX && Math.abs(y) < depth*slopeY+r*padY;
+    });
     const roads = items.filter(o => o.type === 'road');
     for (const s of roads) ribbon(s,s.width/2+3,palette.pavement,0.01);
     for (const s of roads) ribbon(s,s.width/2,palette.road,0.025);
+    ctx.save(); ctx.beginPath();
+    for (const s of roads) if (Math.hypot(s.x-eyeX,s.z-eyeZ) < s.radius+38)
+      ribbon(s,s.width/2,null,.025);
+    ctx.clip();
+    paintAsphalt(ctx,camera,width,height,palette);
+    ctx.restore();
     for (const s of roads) {
       const distance = Math.hypot(s.x-eyeX,s.z-eyeZ);
       if (distance > 360) continue;
@@ -158,6 +231,24 @@ export function createCanvasCity(map) {
         polygon([[s.ax+s.nx*n*side,0,s.az+s.nz*n*side],[s.bx+s.nx*n*side,0,s.bz+s.nz*n*side],
           [s.bx+s.nx*n*side,1.0,s.bz+s.nz*n*side],[s.ax+s.nx*n*side,1.0,s.az+s.nz*n*side]],colorAt('#b7b2a6',0.95,distance,palette));
       }
+    }
+    function marking(rect, offset, fill) {
+      const cos = Math.cos(rect.yaw), sin = Math.sin(rect.yaw);
+      const points = [[-1,-1], [1,-1], [1,1], [-1,1]].map(([a,b]) => {
+        const x = (offset.x + a * offset.w / 2) * rect.w;
+        const z = (offset.z + b * offset.d / 2) * rect.d;
+        return [rect.x + cos * x - sin * z, .13, rect.z + sin * x + cos * z];
+      });
+      polygon(points, fill);
+    }
+    const whole = { x: 0, z: 0, w: 1, d: 1 };
+    for (const stripe of items) {
+      if (stripe.type === "paint" && Math.hypot(stripe.x - eyeX, stripe.z - eyeZ) < 145)
+        marking(stripe, whole, colorAt(stripe.color, 1, 0, palette));
+    }
+    if (lesson?.goal) {
+      marking(lesson.goal, whole, "#ff9c4a55");
+      for (const bracket of goalBrackets) marking(lesson.goal, bracket, "#ff9c4a");
     }
     const faces = [], props = [];
     function box(o, x, z, w, d, bottom, top, color, windows = true, rotation = o.rotation || 0) {
@@ -175,7 +266,7 @@ export function createCanvasCity(map) {
         const C=[B[0],top,B[2]],D=[A[0],top,A[2]], points=[A,B,C,D];
         const depth = points.reduce((n,p)=>n+transform(p)[2],0)/4;
         faces.push({ points, depth, color, light, windows: windows && Math.abs(top-bottom)>5,
-          near: Math.hypot(x-eyeX,z-eyeZ)<270, kind:o.kind, seed:Math.round(x+z) });
+          near: Math.hypot(x-eyeX,z-eyeZ) < (width < 210 ? 65 : [110,145,185][tier]), kind:o.kind, seed:Math.round(x+z) });
       }
       if (eyeY > top) faces.push({points:corners.map(([a,b])=>point(a,top,b)),depth:transform([x,top,z])[2],color,light:1.13});
     }
@@ -184,12 +275,20 @@ export function createCanvasCity(map) {
       box({ rotation },rail.x,rail.z,rail.length + 0.05,5.6,8.4,9.2,'#b4b2a4',false);
       for (const side of [-1,1]) box({ rotation },rail.x+rail.nx*side*2.55,
         rail.z+rail.nz*side*2.55,rail.length+0.05,0.25,9.2,9.75,'#999f9d',false);
-      // Median columns and the deck share the same compact graphic vocabulary.
-      box({ rotation },rail.x,rail.z,1.1,1.4,0,8.4,'#a4a697',false);
+      for (const side of [-1,1])
+        box({ rotation },rail.x+rail.nx*side*(rail.width/2+2.6),
+          rail.z+rail.nz*side*(rail.width/2+2.6),1.1,1.0,0,8.4,'#a4a697',false);
     }
+    const shopColors = ["#ae5541","#337777","#ad8452","#4d755e","#894c58"];
     for (const o of items) {
       if (o.type === 'building') {
         box(o,o.x,o.z,o.w,o.d,0,o.h,o.color || '#c4b6a4');
+        if (o.kind === "shophouse" && Math.hypot(o.x-eyeX,o.z-eyeZ) < 120) {
+          const front = o.front * (o.d/2+.65), x = o.x + Math.sin(o.rotation)*front, z = o.z + Math.cos(o.rotation)*front;
+          const tint = shopColors[Math.abs(Math.round(o.x)) % shopColors.length];
+          box(o,x,z,o.w+.6,1.6,2.85,3.16,tint,false);
+          box(o,x,z,o.w*.85,.35,3.45,4.3,tint,false);
+        }
         if (o.h > 18) box(o,o.x,o.z,o.w*0.40,o.d*0.46,o.h,o.h+2.8,'#b4b7b2',false);
       } else if (o.type === 'landmark') {
         const h=o.h || 25, temple=/temple|palace|pagoda|wat|arun/i.test(o.kind+' '+o.id);
@@ -205,15 +304,30 @@ export function createCanvasCity(map) {
           box(o,o.x,o.z,28,26,0,h*0.8,'#688c99');
           box(o,o.x,o.z,18,20,h*0.8,h,'#91a5ac');
         }
-      } else if (o.type !== 'road') props.push({...o,depth:transform([o.x,o.h/2,o.z])[2]});
+      } else if (o.type !== 'road' && o.type !== 'paint') props.push({...o,depth:transform([o.x,o.h/2,o.z])[2]});
     }
     // Own vehicle participates in the same ordering as the city walls.
     if(car) appendSedanFaces(faces,car,transform,eyeX,eyeZ,palette);
+    if (lesson?.traffic) appendSedanFaces(faces,lesson.traffic,transform,eyeX,eyeZ);
+    if (lesson?.pedestrian) {
+      const p = lesson.pedestrian, rotation = -p.yaw;
+      box({rotation},p.x,p.z,.34,.42,.86,1.42,"#d9773d",false);
+      box({rotation},p.x,p.z,.25,.24,1.42,1.73,"#bb8867",false);
+      for (const side of [-1,1]) {
+        const advance = side * p.stride * .17;
+        const x = p.x + Math.cos(rotation)*advance + Math.sin(rotation)*side*.12;
+        const z = p.z - Math.sin(rotation)*advance + Math.cos(rotation)*side*.12;
+        box({rotation},x,z,.15,.16,.09,.9,"#334e62",false);
+      }
+    }
+    for (const cone of lesson?.cones || [])
+      props.push({...cone, type:"cone", depth:transform([cone.x,.3,cone.z])[2]});
     const ordered=[...faces.map(face=>({face,depth:face.depth})),...props.map(prop=>({prop,depth:prop.depth}))].sort((a,b)=>b.depth-a.depth);
     for(const item of ordered) {
       if(item.face) {
-        const f=item.face; polygon(f.points,colorAt(f.color,f.light,f.depth,palette));
-        if(!f.windows || !f.near || f.depth<camera.near) continue;
+        const f=item.face;
+        const visible = polygon(f.points,colorAt(f.color,f.light,f.depth,palette));
+        if(!visible || !f.windows || !f.near || f.depth<camera.near) continue;
         const [a,b,c,d]=f.points, span=Math.hypot(b[0]-a[0],b[2]-a[2]), floors=Math.min(14,Math.floor((d[1]-a[1])/3.7));
         const cols=Math.max(1,Math.min(7,Math.floor(span/3.9)));
         for(let row=0;row<floors;row++) for(let col=0;col<cols;col++) {
@@ -223,10 +337,30 @@ export function createCanvasCity(map) {
           polygon([lerp(A,D,v0),lerp(B,C,v0),lerp(B,C,v1),lerp(A,D,v1)],
             lit ? '#c6b687' : colorAt('#577783',0.94,f.depth,palette));
         }
+      } else if (item.prop.type === "beam") {
+        const beam = item.prop;
+        let a = transform([beam.a.x,beam.a.y,beam.a.z]), b = transform([beam.b.x,beam.b.y,beam.b.z]);
+        if (Math.max(a[2],b[2]) <= camera.near) continue;
+        if (a[2] < camera.near) a = lerp(a,b,(camera.near-a[2])/(b[2]-a[2]));
+        if (b[2] < camera.near) b = lerp(b,a,(camera.near-b[2])/(a[2]-b[2]));
+        const start=project(a), end=project(b);
+        ctx.strokeStyle=colorAt(beam.color,1,item.depth,palette);
+        ctx.lineWidth=Math.max(.55,fy*beam.width/Math.max(1,(a[2]+b[2])/2));
+        ctx.beginPath();ctx.moveTo(...start);ctx.lineTo(...end);ctx.stroke();
       } else {
         const o=item.prop, q=screen([o.x,0,o.z]); if(!q||q[2]<0.3) continue;
         const s=fy/q[2],x=q[0],y=q[1]; if(x < -s*10 || x>width+s*10) continue;
-        if(o.type==='tree') {
+        if (o.type === 'lantern') {
+          const light = screen([o.x,o.y,o.z]); if (!light) continue;
+          const [lx,ly]=light;
+          ctx.fillStyle="#d04c38";ctx.beginPath();ctx.ellipse(lx,ly,.44*s,.49*s,0,0,Math.PI*2);ctx.fill();
+          ctx.fillStyle="#d6a949";ctx.fillRect(lx-.12*s,ly+.42*s,.24*s,.12*s);ctx.fillRect(lx-.035*s,ly+.54*s,.07*s,.30*s);
+        } else if(o.type==='cone') {
+          ctx.fillStyle="#ed752d";ctx.beginPath();ctx.moveTo(x-.22*s,y-.08*s);
+          ctx.lineTo(x-.035*s,y-.68*s);ctx.lineTo(x+.035*s,y-.68*s);ctx.lineTo(x+.22*s,y-.08*s);
+          ctx.closePath();ctx.fill();ctx.fillRect(x-.25*s,y-.10*s,.5*s,.08*s);
+          ctx.fillStyle="#fff1d6";ctx.fillRect(x-.11*s,y-.43*s,.22*s,.09*s);
+        } else if(o.type==='tree') {
           ctx.fillStyle=colorAt('#70634e',1,q[2],palette);ctx.fillRect(x-0.18*s,y-o.h*s,0.36*s,o.h*s);
           ctx.fillStyle=colorAt('#527751',1.06,q[2],palette);ctx.beginPath();ctx.ellipse(x,y-(o.h-1.4)*s,2.7*s,2.35*s,0,0,Math.PI*2);ctx.fill();
           ctx.fillStyle=colorAt('#719265',1,q[2],palette);ctx.beginPath();ctx.ellipse(x-0.7*s,y-(o.h-0.1)*s,1.85*s,1.7*s,0,0,Math.PI*2);ctx.fill();
@@ -238,7 +372,7 @@ export function createCanvasCity(map) {
         } else if(o.type==='sign' && q[2]<150) {
           const signY=y-o.h*s;ctx.fillStyle=colorAt('#8d9996',1,q[2],palette);ctx.fillRect(x-0.06*s,signY,0.12*s,o.h*s);
           const sw=Math.min(130,Math.max(3,4.5*s)),sh=Math.max(1,1.0*s);
-          ctx.fillStyle='#246c5b';ctx.fillRect(x-sw/2,signY,sw,sh);
+          ctx.fillStyle=o.style==='stop'?'#ae3433':o.style==='crossing'?'#276088':'#246c5b';ctx.fillRect(x-sw/2,signY,sw,sh);
           if(sh>6){ctx.fillStyle='#f1eddb';ctx.font=`${Math.min(13,sh*0.62)}px sans-serif`;ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(o.name,x,signY+sh/2,sw-4);}
         }
       }

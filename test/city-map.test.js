@@ -78,3 +78,50 @@ test("geographic trunk roads have no water gaps between their endpoints", () => 
       assert.ok(cityCanDrive(s.ax+s.dx*t,s.az+s.dz*t,yaw),s.road.name+" at "+t);
   }
 });
+
+test("each city lesson starts in its advertised district and connects to the road network", async () => {
+  const { lessons } = await import("../src/lessons.js");
+  const from = cityMap.districts.find(d => d.id === "siam");
+  assert.equal(new Set(lessons.map(l => l.site.districtId)).size, 9);
+  for (const {site,setup} of lessons) {
+    assert.equal(districtAt(setup.x,setup.z).id, site.districtId);
+    assert.ok(cityCanDrive(setup.x,setup.z,setup.yaw), site.name);
+    const route = findCityRoute(from,setup);
+    assert.ok(route.length > 0, site.name);
+    for (let i=1;i<route.length;i++) {
+      const a=route[i-1], b=route[i], dx=b.x-a.x, dz=b.z-a.z;
+      const length=Math.hypot(dx,dz), yaw=Math.atan2(dx,-dz);
+      for(let step=1;step<length;step+=5)
+        assert.ok(cityCanDrive(a.x+dx*step/length,a.z+dz*step/length,yaw), site.name);
+    }
+  }
+});
+
+test("lesson traffic and the crossing pedestrian stay on the streets used by free drive", async () => {
+  const { lessons } = await import("../src/lessons.js");
+  const { crosswalk, stopLineZ } = await import("../src/course.js");
+  for (const lesson of lessons) {
+    const world = p => lesson.site.frame.toWorld(p);
+    if (lesson.trafficRoute) {
+      const { start, end, axis } = lesson.trafficRoute;
+      for(let at=start[axis];at<=end;at++) {
+        const p=world({...start,[axis]:at});
+        assert.ok(cityCanDrive(p.x,p.z,p.yaw), lesson.site.name);
+      }
+    }
+    if (lesson.turn || lesson.trafficRoute || lesson.crossing) {
+      const p=world(lesson.crossing ? {x:-2.8,z:crosswalk.stopZ} : {x:-2.85,z:stopLineZ});
+      assert.ok(cityMap.paint.some(q => Math.hypot(q.x-p.x,q.z-p.z)<.01 && q.yaw===p.yaw), lesson.site.name);
+    }
+    if (lesson.crossing) {
+      const crossing = world({x:0,z:crosswalk.z});
+      const market = cityMap.landmarks.find(l => l.id === "chatuchak-market");
+      assert.ok(Math.hypot(crossing.x-market.x,crossing.z-market.z) < 60);
+      assert.ok(!cityMap.parks.some(p => Math.abs(crossing.x-p.x)<p.w/2 && Math.abs(crossing.z-p.z)<p.d/2));
+      for(let x=crosswalk.startX;x<=crosswalk.endX;x+=.2) {
+        const p=world({x,z:crosswalk.z});
+        assert.ok(cityCanWalk(p.x,p.z));
+      }
+    }
+  }
+});

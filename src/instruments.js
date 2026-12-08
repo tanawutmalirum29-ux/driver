@@ -1,6 +1,5 @@
 import { CanvasTexture, SRGBColorSpace } from "three";
-import { roads } from "./course.js";
-import { cityMap } from "./city-map.js";
+import { drawCityBase } from "./city-cartography.js";
 import { flashOn, wheelbase } from "./vehicle.js";
 import { backup, monitor } from "./cabin-layout.js";
 
@@ -179,7 +178,6 @@ export function createInstruments() {
             car.gear,
             car.engine,
             car.parking,
-            car.mapId,
           ].join();
       paint("display", display, String(reversing) + mapKey, (c, w, h) => {
         c.clearRect(0, 0, w, h);
@@ -215,20 +213,10 @@ export function createInstruments() {
           c.fillStyle = "#2c4345";
           c.fillRect(205, 0, 307, h);
           c.translate(349, 143);
-          c.scale(car.mapId === "bangkok" ? .65 : 2.4, car.mapId === "bangkok" ? .65 : 2.4);
+          c.scale(.65, .65);
           c.rotate(-car.yaw);
           c.translate(-car.x, -car.z);
-          if (car.mapId === "bangkok") {
-            const stroke = (points, color, width) => {
-              c.beginPath(); points.forEach((p,i) => i ? c.lineTo(p.x,p.z) : c.moveTo(p.x,p.z));
-              c.lineWidth = width; c.strokeStyle = color; c.lineJoin="round"; c.stroke();
-            };
-            stroke(cityMap.river, "#3b7987", cityMap.riverWidth);
-            for (const road of cityMap.roads) stroke(road.points, "#91a49e", road.width);
-          } else for (const road of roads) {
-              c.fillStyle = "#657775";
-              c.fillRect(road.x - road.w / 2, road.z - road.d / 2, road.w, road.d);
-            }
+          drawCityBase(c);
           c.restore();
           c.fillStyle = "#b9eee0";
           c.beginPath();
@@ -237,7 +225,7 @@ export function createInstruments() {
           c.lineTo(349, 146);
           c.lineTo(337, 153);
           c.fill();
-          text(c, car.mapId === "bangkok" ? "BANGKOK" : "DRIVE LAB", 19, 28, 17, "#9cd8c9", "left");
+          text(c, "BANGKOK", 19, 28, 17, "#9cd8c9", "left");
           text(c, car.gear, 19, 108, 69, "#f0efe7", "left");
           text(
             c,
@@ -248,7 +236,7 @@ export function createInstruments() {
             "#c3d0c8",
             "left",
           );
-          text(c, "TRAINING GROUND", 221, 25, 13, "#d6e6df", "left");
+          text(c, "CITY MAP", 221, 25, 13, "#d6e6df", "left");
         }
       });
     },

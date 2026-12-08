@@ -33,25 +33,25 @@ const meter = (id, label) =>
 export function mount() {
   document.querySelector("#app").innerHTML = `
     <header class="masthead"><div class="mast-inner">
-      <button class="brand" data-nav="field" aria-label="DriveLab สนามฝึก">${brand}</button>
+      <button class="brand" data-nav="field" aria-label="DriveLab ห้องขับรถ">${brand}</button>
       <span class="mast-divider"></span>
-      <nav aria-label="เมนูหลัก">${nav("field", "wheel", "สนามฝึก")}${nav("map", "pin", "แผนที่เมือง")}${nav("lessons", "book", "บทเรียน")}${nav("guide", "gamepad", "คู่มือควบคุม")}</nav>
+      <nav aria-label="เมนูหลัก">${nav("field", "wheel", "ห้องขับรถ")}${nav("map", "pin", "แผนที่เมือง")}${nav("lessons", "book", "บทเรียน")}${nav("guide", "gamepad", "คู่มือควบคุม")}</nav>
       <div class="head-end"><span class="system-state"><i></i><span id="system-status">กำลังโหลด</span></span><span class="end-divider"></span><button id="sound" class="sound-button" data-act="sound" aria-label="เปิดเสียง" title="เปิดเสียง">${icon("muted", 19)}</button></div>
     </div></header>
     <main>
-      <div class="page-lead"><div class="title-block"><div class="eyebrow"><b></b> TRAINING GROUND</div><h1>สนามฝึกขับรถ<span class="title-dot">.</span></h1><p>ฝึกขับรถเก๋งเกียร์อัตโนมัติ ผ่านมุมมองคนขับเสมือนจริง</p></div>
-        <div class="mode-switch" role="group" aria-label="โหมดการฝึก"><button data-mode="lesson">${icon("book", 16)} ฝึกตามบทเรียน</button><button data-mode="free">${icon("route", 16)} ขับอิสระ</button><button data-mode="city">${icon("pin", 16)} สำรวจกรุงเทพฯ</button></div>
+      <div class="page-lead"><div class="title-block"><div class="eyebrow"><b></b> BANGKOK CITY</div><h1>ฝึกขับในกรุงเทพฯ<span class="title-dot">.</span></h1><p>เลือกบทเรียนบนแผนที่ แล้วฝึกบนถนนของแต่ละย่าน</p></div>
+        <div class="mode-switch" role="group" aria-label="โหมดการฝึก"><button data-mode="lesson">${icon("book", 16)} ฝึกตามบทเรียน</button><button data-mode="city">${icon("route", 16)} ขับอิสระ</button></div>
       </div>
       <div class="workspace-grid">
         <section class="screen-panel panel" id="screen-panel" aria-label="หน้าจอจำลองการขับรถ">
           <div class="viewport" id="viewport" tabindex="0" aria-label="มุมมองจากเบาะคนขับภายในรถฝึก">
-            <div class="scene-poster" id="poster"></div><canvas id="world" aria-hidden="true"></canvas><div id="seat" class="seat"><div id="mirror-hotspots"></div><div id="cabin-controls"></div></div><button id="leave-view" class="leave-view" data-view="front" aria-label="แตะภาพเพื่อกลับมองหน้า" hidden></button><div id="startup-status" class="startup-status" role="status"><div><strong id="startup-title">กำลังเตรียมสนามฝึก</strong><p id="startup-detail">กำลังโหลดภาพและระบบจำลองรถ</p><button id="startup-retry" class="primary small" hidden>ลองโหลดใหม่</button></div></div>
+            <div class="scene-poster" id="poster"></div><canvas id="world" aria-hidden="true"></canvas><div id="seat" class="seat"><div id="mirror-hotspots"></div><div id="cabin-controls"></div></div><button id="leave-view" class="leave-view" data-view="front" aria-label="แตะภาพเพื่อกลับมองหน้า" hidden></button><div id="startup-status" class="startup-status" role="status"><div><strong id="startup-title">กำลังเตรียมกรุงเทพฯ</strong><p id="startup-detail">กำลังโหลดภาพและระบบจำลองรถ</p><button id="startup-retry" class="primary small" hidden>ลองโหลดใหม่</button></div></div>
             <div class="view-header"><div class="live-chip"><span class="live-dot"></span><span id="view-name">มุมมองคนขับ</span><span id="look-hint">ลากเพื่อหันมอง</span></div>
               <div class="view-tools"><output id="frame-stats" hidden></output><button class="glass-btn" data-act="performance" id="performance" title="วัด FPS และเวลาเฟรม" aria-label="วัด FPS และเวลาเฟรม" aria-pressed="false">${icon("activity", 16)}</button><button class="glass-btn" data-act="pause" id="screen-pause" title="พักการฝึก" aria-label="พักการฝึก">${icon("pause", 16)}</button><button class="glass-btn" data-act="fullscreen" title="เต็มหน้าจอ" aria-label="เต็มหน้าจอ">${icon("expand", 16)}</button></div>
             </div>
             <div class="view-footer"><button class="mirror-trigger" data-act="mirror">${icon("mirror", 16)}<span>ดูกระจก</span>${keycap("M")}</button><button class="glass-btn cockpit-equip" data-act="equipment" title="อุปกรณ์ในรถ" aria-label="อุปกรณ์ในรถ">${icon("settings", 17)}</button></div>
             <div id="inspect-tools" class="inspect-tools" hidden><button data-view="front">${icon("return", 15)} กลับมองหน้า</button></div>
-            <div class="city-hud" id="city-hud" hidden><small>BANGKOK / กรุงเทพฯ ฉบับย่อ</small><strong id="city-location"></strong><span id="city-street"></span></div>
+            <div class="city-hud" id="city-hud" hidden><strong id="city-location"></strong><span id="city-street"></span></div>
             <button class="city-map-mini" data-act="city-map" id="city-map-mini" aria-label="เปิดแผนที่เมือง" hidden><canvas id="city-minimap" width="240" height="240" aria-label="ตำแหน่งบนแผนที่เมือง"></canvas><span>แผนที่เมือง · N</span></button>
             <div class="city-rain" id="city-rain" hidden></div>
             <span id="walk-car-distance" class="walk-car-distance" hidden></span>

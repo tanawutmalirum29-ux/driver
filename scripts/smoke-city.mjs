@@ -99,6 +99,37 @@ async function startDistrict(page, district, touch = false) {
   await page.locator(".city-dialog").waitFor({ state: "hidden" });
 }
 
+async function checkLessonAtlas(page) {
+  const before = (await state(page)).car;
+  await openMap(page);
+  await page.locator('[data-atlas-layer="lesson"]').click();
+  assert.equal(await page.locator(".district-list [data-select-place]").count(), 9);
+  await page.locator('[data-select-place="parking"]').click();
+  await page.locator('[data-act="atlas-zoom"]').click();
+  assert.equal(await page.locator('[data-act="atlas-zoom"]').getAttribute("aria-pressed"), "true");
+  assert.deepEqual((await state(page)).car, before, "Browsing lesson sites must preserve the parked car");
+  await page.locator('#dialog [data-start-lesson="4"]').click();
+  await page.waitForFunction(() => document.querySelector("#viewport").dataset.session === "lesson");
+  const parked = (await state(page)).car;
+  assert.ok(gap(parked, before) > 100);
+  assert.equal(await page.locator("#lesson-panel h2").innerText(), "ถอยเข้าช่องและจอดรถ");
+  await openMap(page);
+  await page.locator('[data-destination="parking"]').click();
+  await page.locator('#lesson-panel [data-start-lesson="4"]').waitFor();
+  assert.deepEqual((await state(page)).car, parked, "Navigating to the current lesson starts here");
+  await openMap(page);
+  await page.locator('[data-atlas-layer="landmark"]').click();
+  await page.locator('[data-select-place="grand-palace"]').click();
+  await page.locator('[data-destination="grand-palace"]').click();
+  assert.deepEqual((await state(page)).car, parked, "Selecting a landmark must not teleport the player");
+  assert.match(await page.locator("#city-distance").innerText(), /ม\.|กม\./);
+  await openMap(page);
+  assert.ok(await page.locator(".atlas-current").isVisible());
+  await page.locator('#dialog [data-act="clear-route"]').click();
+  assert.equal(await page.locator(".atlas-current").count(), 0);
+  await page.keyboard.press("Escape");
+}
+
 async function walkingJourney(page, name) {
   const car = (await state(page)).car;
   assert.ok(Object.values(car).every(Number.isFinite), "Vehicle diagnostic coordinates are required");
@@ -331,7 +362,9 @@ async function runCase(name, engine, viewport, { touch = false, canvas = false, 
     await page.goto(url + "/?diagnostics&graphics=" + (canvas ? "canvas" : "webgl") + "&v=" + version,
       { waitUntil: "domcontentloaded", timeout: 60000 });
     await page.locator("#viewport.scene-ready").waitFor({ timeout: 60000 });
-    const training = await sampleScene(page);
+    const lessonStart = await state(page);
+    assert.equal(lessonStart.map, "bangkok", "Lessons must open on city roads");
+    assert.equal(await page.locator("#viewport").getAttribute("data-session"), "lesson");
     const city = page.locator('.mode-switch [data-mode="city"]');
     if (touch) await city.tap(); else await city.click();
     await page.waitForFunction(() => document.querySelector("#viewport").dataset.map === "bangkok");
@@ -341,7 +374,8 @@ async function runCase(name, engine, viewport, { touch = false, canvas = false, 
     if (name === "chromium") assert.equal(actual.renderer, "webgl");
     const cityPixels = await sampleScene(page, name + "-city");
     assertRendered(cityPixels, "Bangkok");
-    assert.ok(difference(training, cityPixels) > 2, "Selecting Bangkok must replace the training scenery");
+    assert.equal(await page.locator("#viewport").getAttribute("data-session"), "city");
+    assert.deepEqual(actual.car, lessonStart.car, "Exploration continues at the lesson location");
     const minimap = await page.locator("#city-minimap").evaluate(canvas => {
       const bounds = canvas.getBoundingClientRect();
       return {
@@ -364,7 +398,10 @@ async function runCase(name, engine, viewport, { touch = false, canvas = false, 
       console.log(name + ": rendered city, testing walking controls");
       if (touch) await touchWalking(page, name);
       else await walkingJourney(page, name);
-      if (full) await inspectMapAndAtmosphere(page, name);
+      if (full) {
+        await inspectMapAndAtmosphere(page, name);
+        await checkLessonAtlas(page);
+      }
       await measureWalkingFrames(page, name);
     }
     assert.deepEqual(errors, [], "Browser runtime errors");

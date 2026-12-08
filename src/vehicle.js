@@ -1,4 +1,4 @@
-import { canDrive } from "./course.js";
+import { cityCanDrive, cityMap } from "./city-map.js";
 
 export const maxRoadSteer = 0.57;
 export const steeringRatio = 15;
@@ -17,14 +17,12 @@ const toward = (value, target, amount) =>
   Math.sign(target - value) * Math.min(Math.abs(target - value), amount);
 
 export class Vehicle {
-  constructor(setup = {}, collision = canDrive) {
+  constructor(setup = {}, collision = cityCanDrive) {
     this.collision = collision;
     Object.assign(
       this,
       {
-        x: -2.7,
-        z: 55,
-        yaw: 0,
+        ...cityMap.lessonSites.cabin.frame.toWorld({ x: -2.7, z: 0 }),
         speed: 0,
         steer: 0,
         gas: 0,

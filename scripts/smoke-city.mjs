@@ -7,6 +7,7 @@ import { cityMap } from "../src/city-map.js";
 
 const remote = process.env.DRIVELAB_URL;
 const evidence = process.env.DRIVELAB_CITY_EVIDENCE;
+const mapOnly = process.argv.includes("--map-only");
 const url = (remote || "http://127.0.0.1:4174").replace(/\/$/, "");
 const version = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).version;
 const server = remote ? null : spawn(process.execPath, [
@@ -200,14 +201,61 @@ async function pointer(page, selector, type, id) {
   });
 }
 
+async function touchMap(page, name) {
+  const before = await state(page);
+  await page.locator(".city-map-mini").tap();
+  await page.locator("#dialog.city-dialog").waitFor();
+  const fits = await page.locator("#dialog").evaluate(el => {
+    const bounds = el.getBoundingClientRect();
+    return bounds.left >= -1 && bounds.right <= innerWidth + 1 &&
+      bounds.top >= -1 && bounds.bottom <= innerHeight + 1;
+  });
+  assert.ok(fits, "The map dialog must fit within the touch viewport");
+  if (evidence) await page.locator("#dialog").screenshot({ path: join(evidence, name + "-map.png") });
+  await page.locator("#dialog [data-act=close]").tap();
+  await page.locator("#dialog").waitFor({ state: "hidden" });
+  const after = await state(page);
+  assert.equal(after.mode, before.mode, "Opening a map should preserve walking/driving mode");
+  assert.deepEqual(after.car, before.car, "Opening a map should not relocate the vehicle");
+  console.log(name + ": touch minimap opens and closes correctly");
+}
+
+async function checkWalkingControlLayout(page, name) {
+  const viewport = page.viewportSize();
+  if (viewport.width > viewport.height && viewport.height <= 620)
+    assert.ok(await page.locator("#field-coach").isHidden(), "Small-landscape walking coach must not overlap the controls");
+  for (const selector of ['#walk-controls [data-hold="walk-backward"]', '#walk-controls [data-hold="walk-run"]']) {
+    const receivesHit = await page.locator(selector).evaluate(el => {
+      const b = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+      return b.width > 0 && b.height > 0 && (hit === el || el.contains(hit));
+    });
+    assert.ok(receivesHit, "Walking target must remain clear: " + selector);
+  }
+  if (evidence) await page.locator("#screen-panel").screenshot({ path: join(evidence, name + "-touch-controls.png") });
+}
+
 async function touchWalking(page, name) {
   await page.locator("#explore-action").tap();
   await playerMode(page, "walking");
   assert.ok(await page.locator("#walk-controls").isVisible(), "Walking controls must be visible on touch devices");
+  await checkWalkingControlLayout(page, name);
   const before = await state(page);
   const backward = '#walk-controls [data-hold="walk-backward"]';
   await pointer(page, backward, "pointerdown", 71);
-  try { await waitDistance(page, before.walker, 0.55); }
+  try {
+    // Release within the browser's polling frame. A second protocol round trip
+    // on a busy software GPU can otherwise keep the synthetic finger held for
+    // seconds after the movement assertion already succeeded.
+    await page.waitForFunction(({ start, selector }) => {
+      const d = document.querySelector("#viewport").dataset;
+      if (Math.hypot(+d.walkerX - start.x, +d.walkerZ - start.z) < 0.55) return false;
+      document.querySelector(selector).dispatchEvent(new PointerEvent("pointercancel", {
+        bubbles: true, pointerId: 71, pointerType: "touch", isPrimary: true,
+      }));
+      return true;
+    }, { start: before.walker, selector: backward }, { timeout: 30000 });
+  }
   finally { await pointer(page, backward, "pointercancel", 71); }
   const released = (await state(page)).walker;
   // Release outside the control must stop motion even if a later touch arrives.
@@ -227,6 +275,7 @@ async function touchWalking(page, name) {
   assert.ok(gap((await state(page)).walker, paused) < 0.01, "Walking must stop during pause");
   await page.locator('#pause-veil [data-act="start"]').click();
   await sampleScene(page, name + "-touch-walk");
+  if (evidence) await page.locator("#screen-panel").screenshot({ path: join(evidence, name + "-touch-controls.png") });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
     "City UI overflows the touch viewport");
 }
@@ -303,14 +352,24 @@ async function runCase(name, engine, viewport, { touch = false, canvas = false, 
     assert.ok(minimap.w > 32 && minimap.h > 32 && minimap.nonempty, "The city minimap must be drawn");
     assert.ok(minimap.displayHeight >= 60 && Math.abs(minimap.displayWidth / minimap.displayHeight - 1) < 0.1,
       "The minimap must remain a visible square: " + JSON.stringify(minimap));
-    console.log(name + ": rendered city, testing walking controls");
-    if (touch) await touchWalking(page, name);
-    else await walkingJourney(page, name);
-    if (full) await inspectMapAndAtmosphere(page, name);
-    await measureWalkingFrames(page, name);
+    if (touch) await touchMap(page, name);
+    if (mapOnly && touch) {
+      await page.locator("#explore-action").tap();
+      await playerMode(page, "walking");
+      await checkWalkingControlLayout(page, name);
+      await page.locator("#explore-action").tap();
+      await playerMode(page, "driving");
+    }
+    if (!mapOnly) {
+      console.log(name + ": rendered city, testing walking controls");
+      if (touch) await touchWalking(page, name);
+      else await walkingJourney(page, name);
+      if (full) await inspectMapAndAtmosphere(page, name);
+      await measureWalkingFrames(page, name);
+    }
     assert.deepEqual(errors, [], "Browser runtime errors");
     assert.deepEqual(failures, [], "Failed application assets");
-    console.log(name + ": city scene, walking and vehicle interaction passed at " + url);
+    console.log(name + (mapOnly ? ": city scene and map UI passed at " : ": city scene, walking and vehicle interaction passed at ") + url);
   } catch (error) {
     console.error(name + " failed: " + error.message);
     console.error("Runtime errors: " + JSON.stringify(errors));
@@ -332,7 +391,8 @@ const cases = {
 };
 try {
   await waitForServer();
-  for (const name of process.argv.length > 2 ? process.argv.slice(2) : Object.keys(cases)) {
+  const selected = process.argv.slice(2).filter(arg => arg !== "--map-only");
+  for (const name of selected.length ? selected : Object.keys(cases)) {
     assert.ok(Object.hasOwn(cases, name), "Unknown city smoke case: " + name);
     await cases[name]();
   }

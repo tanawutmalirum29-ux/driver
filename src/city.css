@@ -119,7 +119,7 @@
   .touch-layout .walking .explore-action { bottom:93px; }
   .touch-layout .walking .city-map-mini { bottom:126px; width:73px; }
   .touch-layout .walking .city-hud { top:43px; }
-  .touch-layout .walking .field-coach { display:none; }
+  .touch-layout #screen-panel.walking .field-coach { display:none; }
   .touch-layout .walking .view-footer { display:none; }
   .touch-layout .walking .viewport { height:100% !important; }
   .touch-layout .city-map-mini { width:73px; }

@@ -1,10 +1,12 @@
 import { assetUrl } from "./assets.js";
 import * as THREE from "three";
-import { flashOn } from "./vehicle.js";
 import { roads, cones, targets, crosswalkPaint, pedestrianStride } from "./course.js";
-import { cameraMounts, displaySurfaces, cabinTop, cabinHeight } from "./cabin-layout.js";
+import { createRig, localProjection, positionFeed, projectSurface, surfaces } from "./cabin-layout.js";
+import { createCockpit } from "./cockpit.js";
+import { frameMeter } from "./render-quality.js";
+import { createCityWorld } from "./city-world.js";
 
-const deg = THREE.MathUtils.radToDeg;
+
 
 function canvasTexture(w, h, paint) {
   const c = document.createElement("canvas");
@@ -909,31 +911,6 @@ function createPedestrian(scene) {
   };
 }
 
-function cameraPose(camera, car, view, aspect, eyes, frame) {
-  const mount = cameraMounts[view];
-  const cs = Math.cos(car.yaw), sn = Math.sin(car.yaw);
-  camera.position.set(
-    car.x + mount.side * cs + mount.ahead * sn,
-    mount.height,
-    car.z + mount.side * sn - mount.ahead * cs,
-  );
-  camera.rotation.order = "YXZ";
-  camera.rotation.y = -(car.yaw + mount.yaw + (eyes?.yaw ?? 0));
-  camera.rotation.x = mount.pitch + (eyes?.pitch ?? 0);
-  camera.aspect = aspect;
-  camera.fov = deg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(mount.fov) / 2) / aspect));
-  camera.updateProjectionMatrix();
-  const matrix = camera.projectionMatrix.elements;
-  matrix[9] -= mount.shift;
-  if (frame) {
-    matrix[0] *= frame.scale;
-    matrix[5] *= frame.scale;
-    matrix[8] = matrix[8] * frame.scale - 2 * frame.x;
-    matrix[9] = matrix[9] * frame.scale + 2 * frame.y;
-  }
-  camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
-}
-
 export function createWorld(canvas, loadManager) {
   const touchDevice = matchMedia("(pointer: coarse)").matches;
   const renderer = new THREE.WebGLRenderer({
@@ -950,13 +927,23 @@ export function createWorld(canvas, loadManager) {
   const scene = new THREE.Scene();
   scene.fog = new THREE.FogExp2(0xc6d4d6, 0.0035);
   const loader = new THREE.TextureLoader(loadManager);
+  let skyTexture, mapId = "training", atmosphere = "daylight", city;
   loader.load(assetUrl("sky.webp"), (tex) => {
-    tex.mapping = THREE.EquirectangularReflectionMapping;
-    tex.colorSpace = THREE.SRGBColorSpace;
-    scene.background = tex;
+    const limit = touchDevice ? 1536 : 2048;
+    skyTexture = canvasTexture(limit, limit / 2, (ctx, w, h) => ctx.drawImage(tex.image, 0, 0, w, h));
+    skyTexture.mapping = THREE.EquirectangularReflectionMapping;
+    if (mapId === "training" || atmosphere === "daylight") scene.background = skyTexture;
+    // A small lighting panorama keeps brushed trim and curved leather responsive
+    // to the windows without prefiltering the full-resolution background.
+    const light = canvasTexture(128, 64, (ctx, w, h) => ctx.drawImage(tex.image, 0, 0, w, h));
+    light.mapping = THREE.EquirectangularReflectionMapping;
+    scene.environment = light;
+    scene.environmentIntensity = 0.38;
+    tex.dispose();
   });
   scene.backgroundRotation.y = 1.28;
-  scene.add(new THREE.HemisphereLight(0xf3f7ff, 0xbdb198, 1.53));
+  const ambient = new THREE.HemisphereLight(0xf3f7ff, 0xbdb198, 1.53);
+  scene.add(ambient);
   const sun = new THREE.DirectionalLight(0xfff1d8, 1.75);
   sun.position.set(-53, 76, 63);
   sun.target.position.set(-5, 0, 2);
@@ -975,77 +962,136 @@ export function createWorld(canvas, loadManager) {
   sun.shadow.normalBias = 0.023;
   sun.shadow.bias = -0.0003;
   scene.add(sun, sun.target);
-  buildGround(scene, loader, renderer);
-  scenery(scene, loader);
+  const trainingScene = new THREE.Group();
+  scene.add(trainingScene);
+  buildGround(trainingScene, loader, renderer);
+  scenery(trainingScene, loader);
+  scene.updateMatrixWorld(true);
+  scene.traverse((obj) => {
+    if (obj.isMesh) obj.matrixAutoUpdate = false;
+  });
   const targetGroups = Object.fromEntries(
     Object.keys(targets).map((key) => {
       const g = targetMesh(key);
       g.visible = false;
-      scene.add(g);
+      trainingScene.add(g);
       return [key, g];
     }),
   );
-  const exterior = sedanExterior();
-  scene.add(exterior);
-  const setPedestrian = createPedestrian(scene);
+  const setPedestrian = createPedestrian(trainingScene);
   const otherSedan = sedanExterior();
-  scene.add(otherSedan);
+  trainingScene.add(otherSedan);
+  const exterior = sedanExterior();
+  exterior.visible = false;
+  exterior.name = "Parked player vehicle";
+  scene.add(exterior);
   const apron = new THREE.Mesh(
     new THREE.BoxGeometry(13, 0.07, 5.8),
     new THREE.MeshLambertMaterial({ color: 0xaba99f }),
   );
   apron.position.set(23, 0, 5.5);
   apron.receiveShadow = true;
-  scene.add(apron);
-  const cam = new THREE.PerspectiveCamera(50, 1, 0.09, 450);
-  const overlayCam = new THREE.OrthographicCamera(0, 1, 1, 0, 0.1, 10);
-  overlayCam.position.z = 2;
-  const mirrorOverlay = new THREE.Scene();
-  const feeds = Object.entries(displaySurfaces).map(([name, edges]) => {
-    const xx = edges.map((p) => p[0]),
-      yy = edges.map((p) => p[1]);
-    const l = Math.min(...xx),
-      r = Math.max(...xx),
-      t = Math.min(...yy),
-      b = Math.max(...yy);
-    const ratio = (r - l) / (b - t);
-    const width = name === "backup" ? 448 : name === "rear" ? 384 : 208;
-    const rt = new THREE.WebGLRenderTarget(width, Math.round(width / ratio));
-    const vertices = edges.map(
-      ([x, y]) =>
-        new THREE.Vector2(x / 800, 1 - (cabinTop + (cabinHeight * y) / 450)),
-    );
-    const shape = new THREE.Shape(vertices);
-    const geometry = new THREE.ShapeGeometry(shape);
-    const pos = geometry.attributes.position,
-      uv = geometry.attributes.uv;
-    for (let i = 0; i < uv.count; i++) {
-      const x = pos.getX(i) * 800,
-        y = ((1 - pos.getY(i) - cabinTop) * 450) / cabinHeight;
-      uv.setXY(i, 1 - (x - l) / (r - l), 1 - (y - t) / (b - t));
-    }
-    const mesh = new THREE.Mesh(
-      geometry,
-      new THREE.MeshBasicMaterial({
-        map: rt.texture,
-        depthTest: false,
-        depthWrite: false,
-        toneMapped: false,
-      }),
-    );
-    mirrorOverlay.add(mesh);
-    return { name, rt, ratio, mesh };
+  trainingScene.add(apron);
+  const rig = createRig(),
+    cockpit = createCockpit();
+  scene.add(rig.vehicle);
+  rig.vehicle.add(cockpit.body);
+  const walkingCamera = new THREE.PerspectiveCamera(68, 1, 0.06, 1800);
+  const meter = frameMeter(touchDevice ? 1 : 2);
+  renderer.info.autoReset = false;
+  const feeds = Object.entries(cockpit.feeds).map(([name, mesh]) => {
+    const surface = name === "backup" ? surfaces.console : surfaces[name];
+    const target = new THREE.WebGLRenderTarget(1, 1);
+    cockpit.attach(name, target.texture);
+    return {
+      name,
+      mesh,
+      surface,
+      target,
+      camera: new THREE.PerspectiveCamera(60, 1, 0.02, 450),
+      updated: -Infinity,
+      revision: -1,
+      visible: false,
+    };
   });
-  let width = 1, height = 1, lastMirrors = -Infinity;
+  let width = 1,
+    height = 1,
+    projection,
+    nextFeed = Infinity,
+    revision = 0,
+    feedKey = "";
+  let qualityDirty = true;
+  function applyQuality() {
+    qualityDirty = false;
+    const tier = meter.stats.tier;
+    renderer.setPixelRatio(
+      Math.min(devicePixelRatio || 1, [0.85, 1.25, 1.65][tier], [900, 1250, 1680][tier] / width),
+    );
+    renderer.setSize(width, height, false);
+    cockpit.setDetail(tier);
+    const shadows = tier > 0 && mapId === "training";
+    if (renderer.shadowMap.enabled !== shadows) {
+      renderer.shadowMap.enabled = shadows;
+      renderer.shadowMap.needsUpdate = shadows;
+    }
+    for (const feed of feeds) {
+      const base = feed.name === "backup" ? 448 : feed.name === "rear" ? 384 : 256;
+      const w = Math.round(base * [0.5, 0.75, 1][tier]);
+      feed.target.setSize(w, Math.max(16, Math.round((w * feed.surface.height) / feed.surface.width)));
+      feed.revision = -1;
+    }
+    nextFeed = 0;
+  }
+  function applyAtmosphere() {
+    const name = mapId === "training" ? "daylight" : atmosphere;
+    const palette = {
+      daylight: [0xc6d4d6, 1.53, 1.75, 0xfff1d8],
+      sunset: [0xc19b87, 1.18, 1.35, 0xffb378],
+      night: [0x162838, 0.83, 0.23, 0x92b5d8],
+      rain: [0x8b9da4, 1.2, 0.38, 0xd3e1eb],
+    }[name];
+    scene.background = name === "daylight" && skyTexture ? skyTexture : new THREE.Color(palette[0]);
+    scene.fog.color.setHex(palette[0]);
+    scene.fog.density = mapId === "training" ? 0.0035 : name === "rain" ? 0.0033 : name === "night" ? 0.0018 : 0.0012;
+    ambient.intensity = palette[1];
+    ambient.color.setHex(name === "night" ? 0xa9c3e4 : 0xf3f7ff);
+    sun.intensity = palette[2];
+    sun.color.setHex(palette[3]);
+    scene.environmentIntensity = name === "night" ? 0.18 : 0.38;
+    city?.setAtmosphere(name);
+    qualityDirty = true;
+  }
   return {
+    stats: meter.stats,
+    idle: meter.idle,
+    needsFrame(time) {
+      return qualityDirty || time >= nextFeed;
+    },
+    setMap(id) {
+      if (id !== "training" && id !== "bangkok") return;
+      mapId = id;
+      if (id === "bangkok" && !city) city = createCityWorld(scene);
+      trainingScene.visible = id === "training";
+      if (city) city.group.visible = id === "bangkok";
+      rig.camera.far = id === "bangkok" ? 1800 : 450;
+      rig.camera.updateProjectionMatrix();
+      for (const feed of feeds) {
+        feed.camera.far = rig.camera.far;
+        feed.camera.updateProjectionMatrix();
+      }
+      applyAtmosphere();
+      revision++;
+    },
+    setAtmosphere(name) {
+      if (!["daylight", "sunset", "night", "rain"].includes(name)) return;
+      atmosphere = name;
+      applyAtmosphere();
+      revision++;
+    },
     resize(w, h) {
       width = w;
       height = h;
-      renderer.setPixelRatio(
-        Math.min(devicePixelRatio || 1, touchDevice ? 1.35 : 1.65, 1450 / w),
-      );
-      renderer.setSize(w, h, false);
-      lastMirrors = -Infinity;
+      qualityDirty = true;
     },
     setTraffic(position, pedestrian) {
       setPedestrian(pedestrian);
@@ -1053,40 +1099,104 @@ export function createWorld(canvas, loadManager) {
       otherSedan.rotation.y = -(position?.yaw ?? 1.22);
     },
     setTarget(target) {
-      for (const [key, g] of Object.entries(targetGroups))
-        g.visible = key === target;
-      lastMirrors = -Infinity;
+      for (const [key, g] of Object.entries(targetGroups)) g.visible = key === target;
+      revision++;
     },
-    render(car, view, time, force, eyes, frame) {
+    render(car, view, time, force, head, sceneKey, options = {}) {
+      if (qualityDirty) applyQuality();
+      const observer = options.walker || car;
+      if (mapId === "bangkok") city.update({ x: observer.x, z: observer.z, time, quality: meter.stats.tier, atmosphere });
       exterior.position.set(car.x, 0, car.z);
       exterior.rotation.y = -car.yaw;
-      exterior.userData.indicators.forEach((lamps, i) => {
-        lamps.visible = flashOn(time) && car.indicating(i === 0 ? "left" : "right");
-      });
-      for (const feed of feeds) {
-        feed.mesh.visible = feed.name !== "backup" || car.gear === "R";
-        if (!feed.mesh.visible) continue;
-        // Focused mirrors and the reversing camera track every change in pose.
-        if (!force && feed.name !== view && feed.name !== "backup" && time - lastMirrors < 0.125) continue;
-        exterior.visible = feed.name !== "backup";
-        cameraPose(cam, car, feed.name, feed.ratio);
-        renderer.setRenderTarget(feed.rt);
-        renderer.render(scene, cam);
+      exterior.userData.indicators.forEach((lamps, i) => { lamps.visible = car.indicating(i ? "right" : "left") && Math.floor(time / .34) % 2 === 0; });
+      if (options.walker) {
+        cockpit.body.visible = false;
+        exterior.visible = true;
+        walkingCamera.position.set(observer.x, observer.height || 1.67, observer.z);
+        walkingCamera.rotation.set(observer.pitch || 0, -observer.yaw, 0, "YXZ");
+        walkingCamera.aspect = width / height;
+        walkingCamera.fov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(Math.PI / 3) / walkingCamera.aspect)), 56, 82);
+        walkingCamera.updateProjectionMatrix();
+        renderer.info.reset();
+        renderer.setRenderTarget(null);
+        renderer.render(scene, walkingCamera);
+        qualityDirty = meter.sample(time, renderer.info.render.calls);
+        nextFeed = mapId === "bangkok" ? time + 1 / 24 : Infinity;
+        return null;
       }
-      if (force || time - lastMirrors >= 0.125) lastMirrors = time;
+      cockpit.body.visible = true;
       exterior.visible = false;
-      cameraPose(cam, car, "front", width / height, eyes, frame);
+      rig.update(car, head, width / height);
+      cockpit.update(car, time);
+      rig.vehicle.updateMatrixWorld(true);
+      projection = localProjection(rig);
+      if (feedKey !== sceneKey || force) {
+        revision++;
+        feedKey = sceneKey;
+      }
+      nextFeed = Infinity;
+      let renderedFeed = false;
+      renderer.info.reset();
+      for (const f of feeds) f.mesh.visible = false;
+      cockpit.display.visible = car.gear !== "R";
+      // Render the stalest visible mirror first to spread GPU work between frames.
+      feeds.sort((a, b) => a.updated - b.updated);
+      for (const f of feeds) {
+        const active = f.name !== "backup" || car.gear === "R";
+        const visible = active && !!projectSurface(f.surface, projection);
+        const entered = visible && !f.visible;
+        f.visible = visible;
+        if (!visible || (!entered && f.revision === revision)) continue;
+        const hz =
+          f.name === view || f.name === "backup"
+            ? [12, 20, 30][meter.stats.tier]
+            : [5, 9, 13][meter.stats.tier];
+        if (!entered && f.revision >= 0) {
+          const due = f.updated + 1 / hz;
+          if (time < due || renderedFeed) {
+            nextFeed = Math.min(nextFeed, due);
+            continue;
+          }
+        }
+        positionFeed(f.camera, f.name, rig);
+        exterior.visible = f.name === "left" || f.name === "right";
+        cockpit.body.visible = f.name === "rear";
+        renderer.setRenderTarget(f.target);
+        renderer.render(scene, f.camera);
+        f.updated = time;
+        f.revision = revision;
+        renderedFeed = true;
+      }
+      for (const f of feeds) f.mesh.visible = f.name !== "backup" || car.gear === "R";
+      exterior.visible = false;
+      cockpit.body.visible = true;
+      cockpit.display.visible = true;
       renderer.setRenderTarget(null);
-      renderer.render(scene, cam);
-      overlayCam.left = 0.5 + (-0.5 - frame.x) / frame.scale;
-      overlayCam.right = overlayCam.left + 1 / frame.scale;
-      overlayCam.bottom = 0.5 + (-0.5 + frame.y) / frame.scale;
-      overlayCam.top = overlayCam.bottom + 1 / frame.scale;
-      overlayCam.updateProjectionMatrix();
-      renderer.autoClear = false;
-      renderer.clearDepth();
-      renderer.render(mirrorOverlay, overlayCam);
-      renderer.autoClear = true;
+      renderer.render(scene, rig.camera);
+      qualityDirty = meter.sample(time, renderer.info.render.calls);
+      if (mapId === "bangkok") nextFeed = Math.min(nextFeed, time + 1 / 24);
+      return projection;
+    },
+    dispose() {
+      const geometry = new Set(),
+        materials = new Set(),
+        textures = new Set();
+      scene.traverse((o) => {
+        if (o.geometry) geometry.add(o.geometry);
+        if (o.material) for (const material of Array.isArray(o.material) ? o.material : [o.material]) materials.add(material);
+      });
+      for (const m of materials) {
+        if (m.map) textures.add(m.map);
+        m.dispose();
+      }
+      for (const g of geometry) g.dispose();
+      for (const t of textures) t.dispose();
+      for (const f of feeds) f.target.dispose();
+      cockpit.disposeMaterials();
+      scene.environment?.dispose();
+      skyTexture?.dispose();
+      sun.shadow.dispose();
+      renderer.dispose();
     },
   };
 }

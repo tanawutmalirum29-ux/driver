@@ -35,25 +35,32 @@ export function mount() {
     <header class="masthead"><div class="mast-inner">
       <button class="brand" data-nav="field" aria-label="DriveLab สนามฝึก">${brand}</button>
       <span class="mast-divider"></span>
-      <nav aria-label="เมนูหลัก">${nav("field", "wheel", "สนามฝึก")}${nav("lessons", "book", "บทเรียน")}${nav("guide", "gamepad", "คู่มือควบคุม")}</nav>
+      <nav aria-label="เมนูหลัก">${nav("field", "wheel", "สนามฝึก")}${nav("map", "pin", "แผนที่เมือง")}${nav("lessons", "book", "บทเรียน")}${nav("guide", "gamepad", "คู่มือควบคุม")}</nav>
       <div class="head-end"><span class="system-state"><i></i><span id="system-status">กำลังโหลด</span></span><span class="end-divider"></span><button id="sound" class="sound-button" data-act="sound" aria-label="เปิดเสียง" title="เปิดเสียง">${icon("muted", 19)}</button></div>
     </div></header>
     <main>
       <div class="page-lead"><div class="title-block"><div class="eyebrow"><b></b> TRAINING GROUND</div><h1>สนามฝึกขับรถ<span class="title-dot">.</span></h1><p>ฝึกขับรถเก๋งเกียร์อัตโนมัติ ผ่านมุมมองคนขับเสมือนจริง</p></div>
-        <div class="mode-switch" role="group" aria-label="โหมดการฝึก"><button data-mode="lesson">${icon("book", 16)} ฝึกตามบทเรียน</button><button data-mode="free">${icon("route", 16)} ขับอิสระ</button></div>
+        <div class="mode-switch" role="group" aria-label="โหมดการฝึก"><button data-mode="lesson">${icon("book", 16)} ฝึกตามบทเรียน</button><button data-mode="free">${icon("route", 16)} ขับอิสระ</button><button data-mode="city">${icon("pin", 16)} สำรวจกรุงเทพฯ</button></div>
       </div>
       <div class="workspace-grid">
         <section class="screen-panel panel" id="screen-panel" aria-label="หน้าจอจำลองการขับรถ">
           <div class="viewport" id="viewport" tabindex="0" aria-label="มุมมองจากเบาะคนขับภายในรถฝึก">
-            <div class="scene-poster" id="poster"></div><canvas id="world" aria-hidden="true"></canvas><canvas id="cabin" aria-hidden="true"></canvas><div id="seat" class="seat"><div id="mirror-hotspots"></div><div id="cabin-controls"></div></div><button id="leave-view" class="leave-view" data-view="front" aria-label="แตะภาพเพื่อกลับมองหน้า" hidden></button><div id="startup-status" class="startup-status" role="status"><div><strong id="startup-title">กำลังเตรียมสนามฝึก</strong><p id="startup-detail">กำลังโหลดภาพและระบบจำลองรถ</p><button id="startup-retry" class="primary small" hidden>ลองโหลดใหม่</button></div></div>
+            <div class="scene-poster" id="poster"></div><canvas id="world" aria-hidden="true"></canvas><div id="seat" class="seat"><div id="mirror-hotspots"></div><div id="cabin-controls"></div></div><button id="leave-view" class="leave-view" data-view="front" aria-label="แตะภาพเพื่อกลับมองหน้า" hidden></button><div id="startup-status" class="startup-status" role="status"><div><strong id="startup-title">กำลังเตรียมสนามฝึก</strong><p id="startup-detail">กำลังโหลดภาพและระบบจำลองรถ</p><button id="startup-retry" class="primary small" hidden>ลองโหลดใหม่</button></div></div>
             <div class="view-header"><div class="live-chip"><span class="live-dot"></span><span id="view-name">มุมมองคนขับ</span><span id="look-hint">ลากเพื่อหันมอง</span></div>
-              <div class="view-tools"><button class="glass-btn" data-act="pause" id="screen-pause" title="พักการฝึก" aria-label="พักการฝึก">${icon("pause", 16)}</button><button class="glass-btn" data-act="fullscreen" title="เต็มหน้าจอ" aria-label="เต็มหน้าจอ">${icon("expand", 16)}</button></div>
+              <div class="view-tools"><output id="frame-stats" hidden></output><button class="glass-btn" data-act="performance" id="performance" title="วัด FPS และเวลาเฟรม" aria-label="วัด FPS และเวลาเฟรม" aria-pressed="false">${icon("activity", 16)}</button><button class="glass-btn" data-act="pause" id="screen-pause" title="พักการฝึก" aria-label="พักการฝึก">${icon("pause", 16)}</button><button class="glass-btn" data-act="fullscreen" title="เต็มหน้าจอ" aria-label="เต็มหน้าจอ">${icon("expand", 16)}</button></div>
             </div>
             <div class="view-footer"><button class="mirror-trigger" data-act="mirror">${icon("mirror", 16)}<span>ดูกระจก</span>${keycap("M")}</button><button class="glass-btn cockpit-equip" data-act="equipment" title="อุปกรณ์ในรถ" aria-label="อุปกรณ์ในรถ">${icon("settings", 17)}</button></div>
             <div id="inspect-tools" class="inspect-tools" hidden><button data-view="front">${icon("return", 15)} กลับมองหน้า</button></div>
+            <div class="city-hud" id="city-hud" hidden><small>BANGKOK / กรุงเทพฯ ฉบับย่อ</small><strong id="city-location"></strong><span id="city-street"></span></div>
+            <button class="city-map-mini" data-act="city-map" id="city-map-mini" aria-label="เปิดแผนที่เมือง" hidden><canvas id="city-minimap" width="240" height="240" aria-label="ตำแหน่งบนแผนที่เมือง"></canvas><span>แผนที่เมือง · N</span></button>
+            <div class="city-rain" id="city-rain" hidden></div>
+            <span id="walk-car-distance" class="walk-car-distance" hidden></span>
+            <button id="explore-action" class="explore-action" data-act="interact" hidden><span>ลงรถเดิน</span><kbd>F</kbd></button>
             <div id="scene-message" class="scene-message" role="status"></div>
             <div id="pause-veil" class="pause-veil" hidden><div>${icon("pause", 25)}<h3>พักการฝึก</h3><button data-act="start" class="primary small">${icon("play", 15)} ฝึกต่อ</button></div></div>
           </div>
+          <div class="walk-controls" id="walk-controls" aria-label="การเดินและวิ่ง"><div class="walk-pad"><button data-hold="walk-forward" aria-label="เดินหน้า">↑</button><button data-hold="walk-left" aria-label="เดินซ้าย">←</button><button data-hold="walk-backward" aria-label="เดินถอยหลัง">↓</button><button data-hold="walk-right" aria-label="เดินขวา">→</button></div><p>นิ้วซ้ายเดิน · ลากภาพเพื่อหันมอง<br>เข้าใกล้ประตูเพื่อกลับขึ้นรถ</p><button class="walk-run" data-hold="walk-run" aria-label="วิ่ง">วิ่ง<br>ค้างไว้</button></div>
+          <div class="walk-help">W A S D เดิน · Shift วิ่ง · ลากเพื่อหันมอง · F กลับขึ้นรถ</div>
           <div class="telemetry">
             <div class="metric speed-metric"><div class="metric-label">${icon("gauge", 15)} ความเร็ว</div><div class="readout"><output id="speed">0</output><span>km/h</span></div></div>
             <div class="metric"><div class="metric-label">${icon("gear", 14)} ตำแหน่งเกียร์</div><div class="readout gear-readout"><output id="gear">P</output><span id="gear-name">จอด</span></div></div>

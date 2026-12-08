@@ -9,7 +9,7 @@ permissions:
 jobs:
   test-build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -22,11 +22,47 @@ jobs:
       - run: test -s dist/index.html && test -s dist/version.json
       - run: npm run standalone
       - run: test -s dist/DriveLab.html
-      - run: npm install --no-save --package-lock=false playwright@1.56.1
       - run: npx playwright install --with-deps chromium webkit
-      - run: node scripts/smoke-browser.mjs
+      - run: npm run test:browser
+        env:
+          DRIVELAB_EVIDENCE_DIR: test-results/build
       - name: Check the actual Cloudflare production website
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
+          DRIVELAB_EVIDENCE_DIR: test-results/production
           DRIVELAB_URL: https://driver.tanawutmalirum29.workers.dev
-        run: node scripts/smoke-browser.mjs
+        run: npm run test:browser
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: driver-head-views
+          path: test-results/
+          if-no-files-found: ignore
+  city-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium webkit
+      - name: Drive and walk through Bangkok on desktop and touch devices
+        run: npm run test:city
+        env:
+          DRIVELAB_CITY_EVIDENCE: test-results/city-build
+      - name: Check the published Bangkok city and walking controls
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: npm run test:city
+        env:
+          DRIVELAB_URL: https://driver.tanawutmalirum29.workers.dev
+          DRIVELAB_CITY_EVIDENCE: test-results/city-production
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bangkok-city-evidence
+          path: test-results/
+          if-no-files-found: ignore

@@ -1,113 +1,252 @@
-// Locations are measured on the 800 × 450 reference image of the cabin.
-function roundedGlass(points) {
-  return points.flatMap(([x, y], i) => {
-    const [nextX, nextY] = points[(i + 1) % points.length];
-    return [[x * 0.78 + nextX * 0.22, y * 0.78 + nextY * 0.22],
-      [x * 0.22 + nextX * 0.78, y * 0.22 + nextY * 0.78]];
-  });
-}
-export const glass = {
-  rear: [
-    [195, 52],
-    [198, 43],
-    [205, 40],
-    [334, 39],
-    [342, 42],
-    [346, 50],
-    [349, 68],
-    [346, 74],
-    [340, 76],
-    [203, 76],
-    [195, 73],
-    [193, 68],
-  ],
-  left: roundedGlass([
-    [0, 206],
-    [17, 202],
-    [27, 202],
-    [32, 206],
-    [35, 214],
-    [32, 235],
-    [27, 241],
-    [19, 243],
-    [0, 240], [-18, 237], [-32, 235], [-38, 232], [-40, 226],
-    [-40, 218], [-36, 214], [-25, 211], [-12, 208],
-  ]),
-  right: roundedGlass([
-    [751, 205],
-    [755, 199],
-    [764, 197],
-    [780, 199],
-    [800, 204], [820, 209], [834, 213], [841, 218], [841, 226],
-    [836, 231], [821, 235], [800, 240],
-    [774, 246],
-    [759, 246],
-    [752, 242],
-    [749, 234],
-    [749, 216],
-  ]),
-};
-export const sideMargin = 96;
-export const cabinHeight = 1.115;
-export const cabinTop = -0.015;
+import { Group, MathUtils, Matrix4, PerspectiveCamera, Quaternion, Vector3, Vector4 } from "three";
 
-// Camera axes are measured from the vehicle centre. Positive ahead faces the windscreen.
-export const screen = { x: 243, y: 295, width: 124, height: 63 };
-export const displaySurfaces = {
-  ...glass,
-  backup: [
-    [screen.x, screen.y], [screen.x + screen.width, screen.y],
-    [screen.x + screen.width, screen.y + screen.height], [screen.x, screen.y + screen.height],
-  ],
-};
-
-export const cameraMounts = {
-  front: { side: 0.4, ahead: 0.32, height: 1.28, yaw: 0, pitch: 0, fov: 79, shift: 0.42 },
-  rear: { side: 0, ahead: -1.65, height: 1.18, yaw: Math.PI, pitch: 0, fov: 76, shift: 0.16 },
-  left: { side: -0.94, ahead: 0.45, height: 1.18, yaw: -Math.PI + 0.34, pitch: 0, fov: 56, shift: 0.16 },
-  right: { side: 0.94, ahead: 0.45, height: 1.18, yaw: Math.PI - 0.34, pitch: 0, fov: 56, shift: 0.16 },
-  backup: { side: 0, ahead: -2.26, height: 0.78, yaw: Math.PI, pitch: -0.29, fov: 108, shift: 0 },
-};
-
-export const headYawLimit = 1.38;
-export const headPitchLimit = 0.28;
+export const clamp = MathUtils.clamp;
+const rad = MathUtils.degToRad;
+export const headYawLimit = rad(133);
+export const headPitchUp = rad(54),
+  headPitchDown = rad(63);
 export const glanceDirections = {
-  "shoulder-left": -1, "shoulder-right": 1,
-  "road-left": -0.55, "road-right": 0.55,
+  "shoulder-left": -1,
+  "shoulder-right": 1,
+  "road-left": -65 / 133,
+  "road-right": 65 / 133,
 };
-export const cabinY = (y) => cabinTop + cabinHeight * y / 450;
-export const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
-
-// Lean toward a physical mirror or the console. Looking around only rotates the eye camera.
-const focusPoints = {
-  rear: [271, 58, 2.55],
-  left: [0, 221, 3.3],
-  right: [799, 221, 2.95],
-  console: [305, 326, 2.65],
+export const viewNames = {
+  front: "มุมมองคนขับ",
+  console: "จอกลางรถ",
+  rear: "กระจกมองหลัง",
+  left: "กระจกข้างซ้าย",
+  right: "กระจกข้างขวา",
+  "road-left": "มองทางด้านซ้าย",
+  "road-right": "มองทางด้านขวา",
+  "shoulder-left": "มองจุดอับด้านซ้าย",
+  "shoulder-right": "มองจุดอับด้านขวา",
 };
-export const isCloseup = (view) => Object.hasOwn(focusPoints, view);
-
+export const mirrorViews = ["front", "rear", "left", "right"];
+export const isCloseup = (view) => view === "console" || Object.hasOwn(mirrors, view);
 export function observedDirection(view, eyes) {
   if (isCloseup(view)) return view;
   const side = eyes.yaw < 0 ? "left" : "right";
-  if (Math.abs(eyes.pitch) < 0.16) {
-    if (Math.abs(eyes.yaw) > 1.18) return "shoulder-" + side;
-    if (Math.abs(eyes.yaw) > 0.40) return "road-" + side;
+  if (Math.abs(eyes.pitch - restingPitch) < 0.32) {
+    if (Math.abs(eyes.yaw) > rad(101)) return "shoulder-" + side;
+    if (Math.abs(eyes.yaw) > rad(25)) return "road-" + side;
   }
-  return Math.abs(eyes.yaw) < 0.045 && Math.abs(eyes.pitch) < 0.025 ? "front" : "looking";
+  return Math.abs(eyes.yaw) < 0.045 && Math.abs(eyes.pitch - restingPitch) < 0.025 ? "front" : "looking";
 }
 
-export function seatFrame(view) {
-  const focus = focusPoints[view];
-  if (focus) {
-    const [x, y, scale] = focus;
-    const edge = (scale - 1) / 2;
-    const sideEdge = edge + sideMargin / 800 * scale;
+// Metres in the vehicle frame. +X is the driver's right and -Z is forward.
+const neck = new Vector3(0.395, 1.178, 0.225);
+const eyeOffset = new Vector3(0, 0.092, -0.088);
+const restingPitch = rad(-9);
+const up = new Vector3(0, 1, 0);
+function mirror(position, width, height, rearward) {
+  const centre = new Vector3(...position);
+  const toDriver = neck.clone().add(eyeOffset).sub(centre).normalize();
+  const normal = toDriver.add(new Vector3(...rearward).normalize()).normalize();
+  const right = up.clone().cross(normal).normalize();
+  const vertical = normal.clone().cross(right);
+  return {
+    centre,
+    width,
+    height,
+    normal,
+    right,
+    vertical,
+    rotation: new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(right, vertical, normal)),
+  };
+}
+export const mirrors = {
+  rear: mirror([0.012, 1.425, -0.655], 0.247, 0.073, [-0.04, -0.003, 1]),
+  left: mirror([-0.995, 1.066, -0.715], 0.179, 0.106, [-0.22, -0.025, 1]),
+  right: mirror([0.995, 1.066, -0.715], 0.179, 0.106, [0.22, -0.025, 1]),
+};
+export const monitor = {
+  centre: new Vector3(-0.035, 0.951, -0.677),
+  width: 0.326,
+  height: 0.152,
+  tilt: -0.19,
+};
+export const wheel = { centre: new Vector3(0.395, 0.874, -0.421), radius: 0.182, tilt: -0.37 };
+export const switches = [
+  ["hazards", "ไฟฉุกเฉิน"],
+  ["engine", "สตาร์ตหรือดับเครื่อง"],
+  ["parking", "เบรกมือไฟฟ้า"],
+  ["belt", "เข็มขัดนิรภัย"],
+];
+export const switchPanel = { x: -0.035, y: 0.814, z: -0.63, width: 0.344, height: 0.056, tilt: -0.34 };
+export const backup = { x: 0, y: 0.77, z: 2.23, pitch: rad(-19), fov: 104 };
+
+// A short lean remains inside the seat's head clearance even at the door mirror.
+const leans = {
+  left: [-0.13, 0.012, -0.1],
+  rear: [-0.074, 0.016, -0.085],
+  right: [0.079, 0.008, -0.078],
+  console: [-0.115, -0.033, -0.09],
+};
+export function viewTarget(view, look) {
+  const lean = leans[view];
+  if (!lean)
     return {
-      x: clamp((0.5 - x / 800) * scale, -sideEdge, sideEdge),
-      y: clamp((0.5 - cabinY(y)) * scale, -edge, edge),
-      scale,
+      yaw: look.x * headYawLimit,
+      pitch: restingPitch - look.y * (look.y > 0 ? headPitchDown : headPitchUp),
+      x: 0,
+      y: 0,
+      z: 0,
+      zoom: 1,
     };
+  const target = view === "console" ? monitor.centre : mirrors[view].centre;
+  const delta = target
+    .clone()
+    .sub(neck)
+    .sub(new Vector3(...lean));
+  delta.y -= eyeOffset.y;
+  return {
+    yaw: Math.atan2(delta.x, -delta.z),
+    pitch: Math.atan2(delta.y, Math.hypot(delta.x, delta.z)),
+    x: lean[0],
+    y: lean[1],
+    z: lean[2],
+    zoom: view === "console" ? 1.26 : 1.31,
+  };
+}
+export function easeHead(head, target, dt, immediate = false) {
+  const blend = immediate ? 1 : 1 - Math.exp(-Math.max(0, dt) * 16);
+  for (const key of Object.keys(target)) {
+    const diff = target[key] - head[key];
+    head[key] = Math.abs(diff) < 0.00012 ? target[key] : head[key] + diff * blend;
   }
-  return { x: 0, y: 0, scale: 1 };
+}
+export function createRig() {
+  const vehicle = new Group(),
+    pivot = new Group();
+  vehicle.name = "Vehicle";
+  pivot.name = "Driver Head Pivot";
+  vehicle.add(pivot);
+  const camera = new PerspectiveCamera(64, 1, 0.025, 450);
+  camera.position.copy(eyeOffset);
+  pivot.add(camera);
+  const eye = new Vector3();
+  return {
+    vehicle,
+    pivot,
+    camera,
+    eye,
+    update(car, head, aspect) {
+      vehicle.position.set(car.x, 0, car.z);
+      vehicle.rotation.y = -car.yaw;
+      pivot.position.set(neck.x + head.x, neck.y + head.y, neck.z + head.z);
+      pivot.rotation.set(head.pitch, -head.yaw, 0, "YXZ");
+      // Limit vertical distortion on tall screens and keep useful vertical sight on ultrawide screens.
+      const fov = clamp(2 * Math.atan(Math.tan(rad(51)) / aspect), rad(52), rad(78));
+      if (camera.aspect !== aspect || camera.zoom !== head.zoom || camera.fov !== MathUtils.radToDeg(fov)) {
+        camera.aspect = aspect;
+        camera.fov = MathUtils.radToDeg(fov);
+        camera.zoom = head.zoom;
+        camera.updateProjectionMatrix();
+      }
+      vehicle.updateMatrixWorld(true);
+      eye.copy(camera.position).applyMatrix4(pivot.matrix);
+    },
+  };
+}
+
+// Construct an off-axis frustum through the actual edges of a planar mirror.
+// The virtual eye is behind the glass. The mirror plane is also the near clip
+// plane, so geometry between the virtual eye and the mirror cannot intrude.
+export function positionFeed(camera, name, rig) {
+  if (name === "backup") {
+    camera.position.set(backup.x, backup.y, backup.z);
+    camera.rotation.set(backup.pitch, Math.PI, 0, "YXZ");
+    camera.near = 0.08;
+    camera.aspect = monitor.width / monitor.height;
+    camera.fov = MathUtils.radToDeg(2 * Math.atan(Math.tan(rad(backup.fov / 2)) / camera.aspect));
+    camera.updateProjectionMatrix();
+  } else {
+    const { centre, normal, right, vertical, width, height } = mirrors[name];
+    const delta = rig.eye.clone().sub(centre);
+    const distance = Math.max(0.01, delta.dot(normal));
+    camera.position.copy(rig.eye).addScaledVector(normal, -2 * distance);
+    camera.quaternion.setFromRotationMatrix(
+      new Matrix4().makeBasis(right.clone().negate(), vertical, normal.clone().negate()),
+    );
+    const x = delta.dot(right),
+      y = -delta.dot(vertical);
+    camera.near = distance;
+    camera.projectionMatrix.makePerspective(
+      x - width / 2,
+      x + width / 2,
+      y + height / 2,
+      y - height / 2,
+      distance,
+      camera.far,
+    );
+    camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+  }
+  camera.updateMatrix();
+  camera.matrixWorld.multiplyMatrices(rig.vehicle.matrixWorld, camera.matrix);
+  camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+  // The feed cameras are positioned in vehicle space and rendered without a scene parent.
+  camera.matrixWorldAutoUpdate = false;
+}
+
+// Clip the face in homogeneous space before the perspective divide. A control
+// crossing the near plane or an edge remains attached to its visible surface,
+// without enormous off-screen DOM hit targets or buttons on a back-facing face.
+export function projectSurface(surface, projection) {
+  const { centre, right, vertical, width, height } = surface;
+  let polygon = [[-1, 1], [1, 1], [1, -1], [-1, -1]].map(([x, y]) => {
+    const p = centre.clone().addScaledVector(right, x * width / 2)
+      .addScaledVector(vertical, y * height / 2);
+    return new Vector4(p.x, p.y, p.z, 1).applyMatrix4(projection);
+  });
+  const planes = [p => p.z + p.w, p => p.w - p.z,
+    p => p.x + p.w, p => p.w - p.x, p => p.y + p.w, p => p.w - p.y];
+  for (const distance of planes) {
+    if (polygon.length < 3) return null;
+    const clipped = [];
+    for (let i = 0; i < polygon.length; i++) {
+      const a = polygon[i], b = polygon[(i + 1) % polygon.length];
+      const da = distance(a), db = distance(b);
+      if (da >= 0) clipped.push(a);
+      if ((da >= 0) !== (db >= 0)) clipped.push(a.clone().lerp(b, da / (da - db)));
+    }
+    polygon = clipped;
+  }
+  if (polygon.length < 3 || polygon.some(p => !Number.isFinite(p.w) || p.w <= 0)) return null;
+  const ndc = polygon.map(p => [p.x / p.w, p.y / p.w]);
+  const winding = ndc.reduce((sum, a, i) => {
+    const b = ndc[(i + 1) % ndc.length];
+    return sum + a[0] * b[1] - b[0] * a[1];
+  }, 0);
+  if (!Number.isFinite(winding) || winding >= -1e-10) return null;
+  return ndc.map(([x, y]) => [clamp((x + 1) / 2, 0, 1), clamp((1 - y) / 2, 0, 1)]);
+}
+
+function face(centre, width, height, tilt) {
+  return {
+    centre,
+    width,
+    height,
+    right: new Vector3(1, 0, 0),
+    vertical: new Vector3(0, Math.cos(tilt), Math.sin(tilt)),
+  };
+}
+export const surfaces = {
+  ...mirrors,
+  console: face(monitor.centre, monitor.width, monitor.height, monitor.tilt),
+  wheel: face(wheel.centre, wheel.radius * 2, wheel.radius * 2, wheel.tilt),
+};
+switches.forEach(([id], i) => {
+  const p = switchPanel;
+  surfaces[id] = face(
+    new Vector3(p.x + ((i - 1.5) * p.width) / 4, p.y, p.z),
+    (p.width / 4) * 0.97,
+    p.height,
+    p.tilt,
+  );
+});
+export function localProjection(rig) {
+  return new Matrix4()
+    .multiplyMatrices(rig.camera.projectionMatrix, rig.camera.matrixWorldInverse)
+    .multiply(rig.vehicle.matrixWorld);
 }

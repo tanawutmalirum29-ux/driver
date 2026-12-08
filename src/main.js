@@ -1,5 +1,6 @@
 import "./style.css";
 import "./touch.css";
+import "./city.css";
 import { LoadingManager } from "three";
 import { icon } from "./icons.js";
 import { mount, keycap, tool } from "./ui.js";
@@ -7,10 +8,12 @@ import { Vehicle, gears, gearNames, maxRoadSteer, steeringRatio, flashOn } from 
 import { Training, lessons } from "./lessons.js";
 import { inBox, targets } from "./course.js";
 import { createWorld } from "./world.js";
-import { glass, screen, cabinY, clamp, seatFrame, isCloseup, glanceDirections,
-  headYawLimit, headPitchLimit, observedDirection } from "./cabin-layout.js";
-import { createCockpit, viewNames, mirrorViews } from "./cockpit.js";
+import { clamp, isCloseup, glanceDirections, observedDirection, viewTarget, easeHead,
+  surfaces, projectSurface, switches, viewNames, mirrorViews } from "./cabin-layout.js";
 import { CarAudio } from "./audio.js";
+import { Explorer } from "./exploration.js";
+import { cityMap, cityCanDrive, cityCanWalk, nearestRoad, districtAt, findCityRoute } from "./city-map.js";
+import { atmospheres, mapContent, cityLessonContent, drawMinimap } from "./city-ui.js";
 
 const touchLayout = matchMedia("(any-pointer: coarse), (max-width: 740px)");
 document.documentElement.classList.toggle("touch-layout", touchLayout.matches);
@@ -42,7 +45,6 @@ let mode = "lesson",
 let car,
   training,
   world,
-  cabin,
   ready = false,
   dirty = true,
   brakeLock = false,
@@ -64,15 +66,31 @@ const pressed = new Set(),
 const handledTouches = [];
 const touchPointers = new Map();
 const look = { x: 0, y: 0 };
-const eyes = { yaw: 0, pitch: 0 };
-const frame = { x: 0, y: 0, scale: 1 };
-let targetFrame = { ...frame };
+const head = viewTarget("front", look);
+const hotspots = new Map();
+const query = new URLSearchParams(location.search);
+let diagnostics = query.has("diagnostics");
+let triedSoftware = false;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 let wheelDrag = null, headDrag = null;
 let touchSteering = 0;
 const wheelPad = $("#steering-pad");
 const wheelRim = $("#steering-rim");
 const audio = new CarAudio();
+const explorer = new Explorer();
+let cityDistrict = cityMap.districts.find(d => d.id === saved.cityDistrict)?.id || "siam";
+if (cityMap.districts.some(d => d.id === query.get("district"))) cityDistrict = query.get("district");
+let selectedDistrict = cityDistrict;
+let atmosphere = Object.hasOwn(atmospheres, saved.atmosphere) ? saved.atmosphere : "daylight";
+let destination = null, route = [], routeOrigin = null, resumeAfterMap = false;
+const walking = () => explorer.mode === "walking";
+const activeMap = () => mode === "city" ? "bangkok" : "training";
+const renderOptions = () => ({ walker: walking() ? explorer.observer : null });
+const currentPosition = () => walking() ? explorer.observer : car;
+function walkable(x, z, radius = .28) {
+  if (mode === "city") return cityCanWalk(x, z, radius);
+  return x > -76 + radius && x < 40 - radius && z > -143 + radius && z < 103 - radius;
+}
 const n2 = (n) => String(n).padStart(2, "0");
 const statusText = {
   ready: "ระบบพร้อม",
@@ -85,7 +103,7 @@ function persist() {
   try {
     localStorage.setItem(
       "drivelab.v1",
-      JSON.stringify({ completed: [...completed], lesson: index }),
+      JSON.stringify({ completed: [...completed], lesson: index, cityDistrict, atmosphere }),
     );
   } catch {
     /* Private mode can disable storage. */
@@ -101,6 +119,11 @@ function inputs() {
     brake: brakeLock || has("brake", "KeyS", "ArrowDown", "Space"),
     left: has("left", "KeyA", "ArrowLeft"),
     right: has("right", "KeyD", "ArrowRight"),
+    "walk-forward": has("walk-forward", "KeyW", "ArrowUp"),
+    "walk-backward": has("walk-backward", "KeyS", "ArrowDown"),
+    "walk-left": has("walk-left", "KeyA", "ArrowLeft"),
+    "walk-right": has("walk-right", "KeyD", "ArrowRight"),
+    "walk-run": has("walk-run", "ShiftLeft", "ShiftRight"),
   };
 }
 function clearInputs() {
@@ -158,29 +181,39 @@ function resetSession(newMode = mode, newIndex = index) {
   sessionTime = 0;
   lastAdvice = -9;
   car = new Vehicle(
-    mode === "lesson" ? lessons[index].setup : { belt: true, engine: true },
+    mode === "lesson" ? lessons[index].setup : mode === "city"
+      ? { ...cityMap.districts.find(d => d.id === cityDistrict), belt: true, engine: true }
+      : { belt: true, engine: true },
+    mode === "city" ? cityCanDrive : undefined,
   );
+  explorer.reset(car);
+  car.mapId = activeMap();
+  route = []; routeOrigin = null;
+  if (mode !== "city") destination = null;
   training = new Training(index);
   view = "front";
-  look.x = look.y = eyes.yaw = eyes.pitch = 0;
-  targetFrame = seatFrame(view);
+  look.x = look.y = 0;
+  Object.assign(head, viewTarget(view, look));
   dirty = true;
   lessonKey = "";
   poseKey = "";
   cabinKey = "";
+  world?.setMap(activeMap());
+  world?.setAtmosphere(atmosphere);
   world?.setTarget(mode === "lesson" ? training.target : null);
   world?.setTraffic(mode === "lesson" ? training.traffic : null, mode === "lesson" ? training.pedestrian : null);
   $("#scene-message").classList.remove("show");
   updateView();
   updateUI(true);
+  updateDiagnostics();
   persist();
 }
 function setView(next) {
+  if (walking()) { explorer.look(explorer.yaw, 0); dirty = true; return; }
   if (!Object.hasOwn(viewNames, next)) return;
   headDrag = null;
   look.x = glanceDirections[next] ?? 0;
   look.y = 0;
-  targetFrame = seatFrame(next);
   viewport.classList.remove("looking");
   view = next;
   dirty = true;
@@ -188,6 +221,14 @@ function setView(next) {
   updateUI(true);
 }
 function updateView() {
+  if (walking()) {
+    viewport.dataset.view = "walking";
+    $("#view-name").textContent = "เดินสำรวจ";
+    $("#look-hint").textContent = "ลากเพื่อหันมอง";
+    $("#inspect-tools").hidden = true;
+    $("#leave-view").hidden = true;
+    return;
+  }
   const focused = isCloseup(view);
   const panned = !focused && (look.x !== 0 || look.y !== 0);
   viewport.dataset.view = view;
@@ -195,7 +236,7 @@ function updateView() {
   $("#look-hint").textContent = focused ? "แตะภาพเพื่อกลับ" : panned ? "แตะเพื่อมองหน้า" : car.gear === "R" ? "แตะจอกลางดูกล้องถอย" : "ลากเพื่อหันมอง";
   viewport.classList.toggle("inspecting", focused);
   $("#mirror-hotspots").hidden = focused;
-  $("#cabin-controls").hidden = focused;
+  $("#cabin-controls").hidden = focused && view !== "console";
   $("#leave-view").hidden = !focused;
   $("#inspect-tools").hidden = !focused && !panned;
 }
@@ -248,6 +289,7 @@ function canOperate() {
   return true;
 }
 function operate(action) {
+  if (walking()) { message("กลับขึ้นรถก่อนใช้อุปกรณ์ควบคุมรถ"); return; }
   if (!canOperate()) return;
   const braking = inputs().brake;
   let warning;
@@ -425,6 +467,9 @@ function currentAction() {
   return ["เข้าเกียร์ P", "gear-P", "gear"];
 }
 function freeTouchAction() {
+  if (walking()) return ["กลับขึ้นรถ", "interact", "car"];
+  if (!car.belt) return ["คาดเข็มขัด", "belt", "belt"];
+  if (!car.engine) return inputs().brake ? ["สตาร์ตเครื่องยนต์", "engine", "power"] : ["เหยียบเบรกค้าง", "brake-lock", "hold"];
   if (car.gear === "P" && !inputs().brake)
     return ["เหยียบเบรกค้าง", "brake-lock", "hold"];
   if (car.gear === "P") return ["เข้าเกียร์ D", "gear-D", "gear"];
@@ -435,6 +480,14 @@ function freeTouchAction() {
   return ["อุปกรณ์ในรถ", "equipment", "settings"];
 }
 function renderLesson() {
+  if (mode === "city") {
+    const district = cityMap.districts.find(d => d.id === cityDistrict) || cityMap.districts[0];
+    $("#lesson-panel").innerHTML = cityLessonContent({ district, atmosphere, walking: walking(), destination });
+    $("#field-coach").innerHTML = '<div class="field-copy"><small>กรุงเทพฯ · ' + atmospheres[atmosphere].name + '</small><b>' + (walking() ? "เดินสำรวจ · กลับมาข้างประตูเพื่อขึ้นรถ" : destination ? "กำลังนำทางไป" + destination.name : "สำรวจเมืองตามเส้นทางที่คุณเลือก") + '</b></div><div class="field-actions">' +
+      (phase === "paused" ? actionButton("สำรวจต่อ", "start", "play") : actionButton(...freeTouchAction())) + tool("city-map", "pin", "แผนที่เมือง") + '</div>';
+    $("#field-coach").classList.remove("coach-expanded");
+    return;
+  }
   const lesson = lessons[index],
     s = training.step,
     isLesson = mode === "lesson";
@@ -630,6 +683,7 @@ function updateUI(force = false) {
     car.hazards,
     brakeLock,
     i.brake,
+    explorer.mode, cityDistrict, atmosphere, destination?.id,
   ].join("|");
   if (signature !== lessonKey || force) {
     lessonKey = signature;
@@ -697,8 +751,10 @@ function updateUI(force = false) {
   }
   const display = $("#dash-console");
   display.dataset.camera = car.gear === "R" ? "rear" : "map";
-  display.setAttribute("aria-label", car.gear === "R" ? "ดูกล้องถอยหลังที่จอกลาง" : "ดูแผนที่สนามที่จอกลาง");
+  display.setAttribute("aria-label", car.gear === "R" ? "ดูกล้องถอยหลังที่จอกลาง" : mode === "city" ? "ดูแผนที่กรุงเทพฯ ที่จอกลาง" : "ดูแผนที่สนามที่จอกลาง");
   $("#system-status").textContent = ready ? statusText[phase] : "กำลังโหลด";
+  if (ready && phase === "running" && walking()) $("#system-status").textContent = "กำลังเดินสำรวจ";
+  else if (ready && phase === "running" && mode === "city") $("#system-status").textContent = "ขับรถในกรุงเทพฯ";
   $("#screen-pause").hidden = phase !== "running";
   $("#pause-veil").hidden = phase !== "paused";
   document.documentElement.classList.toggle("driving", phase === "running");
@@ -709,7 +765,7 @@ function updateUI(force = false) {
   $$(".nav-item").forEach((el) => {
     const selected =
       el.dataset.nav ===
-      (modal === "lessons" || modal === "guide" ? modal : "field");
+      (["lessons", "guide", "map"].includes(modal) ? modal : mode === "city" ? "map" : "field");
     el.classList.toggle("selected", selected);
     if (selected) el.setAttribute("aria-current", "page");
     else el.removeAttribute("aria-current");
@@ -722,10 +778,74 @@ function updateUI(force = false) {
   $$("[data-hold]").forEach((el) =>
     el.classList.toggle("pressed", !!i[el.dataset.hold] && phase === "running"),
   );
+  updateExplorationUI();
+}
+
+function updateExplorationUI() {
+  const onFoot = walking(), inCity = mode === "city", position = currentPosition();
+  panel.classList.toggle("walking", onFoot);
+  document.documentElement.classList.toggle("city-mode", inCity);
+  document.documentElement.classList.toggle("on-foot", onFoot);
+  viewport.dataset.map = activeMap();
+  viewport.dataset.playerMode = explorer.mode;
+  viewport.dataset.atmosphere = atmosphere;
+  const title = $(".page-lead .title-block");
+  const titleState = inCity ? "city" : "training";
+  if (title.dataset.map !== titleState) {
+    title.dataset.map = titleState;
+    title.querySelector(".eyebrow").innerHTML = "<b></b> " + (inCity ? "BANGKOK CITY / EXPLORE" : "TRAINING GROUND");
+    title.querySelector("h1").innerHTML = (inCity ? "กรุงเทพฯ ในมุมของคุณ" : "สนามฝึกขับรถ") + '<span class="title-dot">.</span>';
+    title.querySelector("p").textContent = inCity ? "ขับรถข้ามย่าน จอดรถ แล้วลงเดินสำรวจเมือง" : "ฝึกขับรถเก๋งเกียร์อัตโนมัติ ผ่านมุมมองคนขับเสมือนจริง";
+  }
+  $("#explore-action").hidden = mode === "lesson" || !ready;
+  $("#explore-action span").textContent = onFoot ? "กลับขึ้นรถ" : "ลงรถเดิน";
+  $("#explore-action").title = onFoot ? "เดินเข้ามาข้างประตูหน้าแล้วกด F" : "จอดสนิท เข้า P และดึงเบรกมือ แล้วกด F";
+  $("#walk-car-distance").hidden = !onFoot;
+  if (onFoot) $("#walk-car-distance").textContent = explorer.canEnter(car) ? "อยู่ข้างประตู · กด F ขึ้นรถ" : "รถของคุณ · " + Math.round(Math.hypot(car.x - position.x, car.z - position.z)) + " ม.";
+  $("#city-hud").hidden = !inCity;
+  $("#city-map-mini").hidden = !inCity;
+  $("#city-rain").hidden = !inCity || atmosphere !== "rain";
+  if (!inCity) return;
+  const district = districtAt(position.x, position.z);
+  const road = nearestRoad(position.x, position.z);
+  $("#city-location").textContent = district?.name || "กรุงเทพมหานคร";
+  $("#city-street").textContent = (road?.name || "สำรวจเมือง") + " · " + atmospheres[atmosphere].time;
+  if (destination && (!routeOrigin || Math.hypot(routeOrigin.x - position.x, routeOrigin.z - position.z) > 28)) {
+    route = findCityRoute(position, destination.id);
+    routeOrigin = { x: position.x, z: position.z };
+  }
+  drawMinimap($("#city-minimap"), position, car, route, onFoot);
+  const distance = $("#city-distance");
+  if (distance && destination) {
+    const metres = Math.hypot(destination.x - position.x, destination.z - position.z);
+    distance.textContent = metres < 22 ? "ถึงย่านจุดหมายแล้ว · จอดรถแล้วลงเดินสำรวจได้" : "ตามเส้นสีเขียวบนแผนที่ · ระยะตรง " + (metres >= 1000 ? (metres / 1000).toFixed(1) + " กม." : Math.round(metres) + " ม.");
+  }
+}
+
+function interact() {
+  if (!ready || mode === "lesson" || !canOperate()) return;
+  const result = walking() ? explorer.enter(car, walkable) : explorer.exit(car, walkable);
+  if (result.ok) {
+    clearInputs();
+    brakeLock = false;
+    view = "front"; look.x = look.y = 0;
+    Object.assign(head, viewTarget(view, look));
+    dirty = true; poseKey = ""; cabinKey = "";
+    updateView();
+    updateUI(true);
+  }
+  message(result.message);
+}
+
+function cityMapContent() {
+  return mapContent({ districtId: selectedDistrict, atmosphere, position: mode === "city" ? currentPosition() : null, destination });
 }
 
 const instructions = {
   keys: [
+    ["ลงรถ / ขึ้นรถ (ขับอิสระและเมือง)", "F"],
+    ["แผนที่เมือง / เลือกบรรยากาศ", "N"],
+    ["เมื่อเดิน: เดิน / วิ่ง", "W A S D / Shift"],
     ["เร่งความเร็ว", "W / ↑"],
     ["เบรกเท้า", "S / ↓"],
     ["เลี้ยวซ้าย / ขวา", "A / D"],
@@ -1022,12 +1142,14 @@ function refreshEquipment() {
 }
 function openModal(type) {
   if (modal === type && dialog.open) return;
+  if (type === "map") { selectedDistrict = cityDistrict; resumeAfterMap = phase === "running"; }
+  dialog.classList.toggle("city-dialog", type === "map");
   clearInputs();
   if (type !== "equipment" && phase === "running") pause();
   if (type === "equipment" && phase === "running") holdDriveBrake();
   modal = type;
   $("#dialog-inner").innerHTML =
-    type === "lessons"
+    type === "map" ? cityMapContent() : type === "lessons"
       ? catalogContent()
       : type === "guide"
         ? guideContent()
@@ -1036,8 +1158,12 @@ function openModal(type) {
   updateUI(true);
 }
 function closeModal() {
+  const resume = modal === "map" && resumeAfterMap;
+  resumeAfterMap = false;
   if (dialog.open) dialog.close();
   modal = "";
+  dialog.classList.remove("city-dialog");
+  if (resume && phase === "paused") begin();
   updateUI(true);
 }
 dialog.addEventListener("cancel", (e) => {
@@ -1089,6 +1215,12 @@ function handleAction(action) {
     return;
   }
   switch (action) {
+    case "interact":
+      interact();
+      break;
+    case "city-map":
+      openModal("map");
+      break;
     case "start":
       begin();
       break;
@@ -1115,6 +1247,10 @@ function handleAction(action) {
     case "close":
       closeModal();
       break;
+    case "performance":
+      diagnostics = !diagnostics;
+      updateDiagnostics();
+      break;
     case "mirror":
       cycleMirror();
       break;
@@ -1130,6 +1266,37 @@ function handleAction(action) {
 }
 function activateButton(el) {
   if (!el || el.disabled) return;
+  if (el.dataset.selectDistrict) {
+    if (!cityMap.districts.some(d => d.id === el.dataset.selectDistrict)) return;
+    selectedDistrict = el.dataset.selectDistrict;
+    $("#dialog-inner").innerHTML = cityMapContent();
+    return;
+  }
+  if (el.dataset.atmosphere) {
+    if (!Object.hasOwn(atmospheres, el.dataset.atmosphere)) return;
+    atmosphere = el.dataset.atmosphere;
+    world?.setAtmosphere(atmosphere);
+    dirty = true; persist(); updateUI(true);
+    $("#dialog-inner").innerHTML = cityMapContent();
+    return;
+  }
+  if (el.dataset.startDistrict) {
+    if (!cityMap.districts.some(d => d.id === el.dataset.startDistrict)) return;
+    cityDistrict = el.dataset.startDistrict;
+    destination = null;
+    closeModal(); resetSession("city"); begin();
+    message("ถึง" + cityMap.districts.find(d => d.id === cityDistrict).name + "แล้ว · ค้างเบรก เข้า D แล้วปลดเบรกมือเพื่อออกตัว");
+    return;
+  }
+  if (el.dataset.destination) {
+    const goal = cityMap.districts.find(d => d.id === el.dataset.destination);
+    if (!goal) return;
+    closeModal();
+    if (mode !== "city") { resetSession("city"); begin(); }
+    destination = goal; routeOrigin = null;
+    updateUI(true); message("นำทางไป" + goal.name + " · ตามเส้นสีเขียวบนแผนที่");
+    return;
+  }
   if (el.dataset.act) {
     handleAction(el.dataset.act);
     return;
@@ -1142,7 +1309,9 @@ function activateButton(el) {
     return;
   }
   if (el.dataset.mode) {
+    if (dialog.open) closeModal();
     if (mode !== el.dataset.mode) resetSession(el.dataset.mode);
+    if (el.dataset.mode === "city") begin();
     return;
   }
   if (el.dataset.lesson !== undefined) {
@@ -1161,7 +1330,7 @@ function activateButton(el) {
   }
   if (el.dataset.view) {
     if (modal === "equipment") closeModal();
-    setView(el.dataset.view);
+    setView(isCloseup(view) && view === el.dataset.view ? "front" : el.dataset.view);
   }
 }
 document.addEventListener("click", (e) => {
@@ -1225,9 +1394,13 @@ function releasePointer(e) {
   }
   if (headDrag?.id === id) {
     const tapped = e.type === "pointerup" && !headDrag.moved;
+    const button = headDrag.button;
+    const moved = headDrag.moved;
     viewport.classList.remove("looking");
     headDrag = null;
-    if (tapped && (look.x || look.y)) setView("front");
+    if (e.type === "pointerup" && (button || moved)) handledTouches.push({ id, x:e.clientX, y:e.clientY, time:performance.now() });
+    if (tapped && button) activateButton(button);
+    else if (tapped && !walking() && (look.x || look.y)) setView("front");
   }
   const action = touchActions.get(id);
   if (action) {
@@ -1258,8 +1431,13 @@ window.addEventListener("pointermove", (e) => {
   headDrag.moved = true;
   view = "front";
   viewport.classList.add("looking");
-  look.x = clamp(headDrag.startX - dx / (headDrag.width * 0.44), -1, 1);
-  look.y = clamp(headDrag.startY - dy / (headDrag.height * 0.48), -1, 1);
+  if (walking()) {
+    explorer.look(headDrag.startYaw - dx / headDrag.width * 3.4, headDrag.startPitch + dy / headDrag.height * 2.2);
+  } else {
+    look.x = clamp(headDrag.startX - dx / (headDrag.width * 0.44), -1, 1);
+    look.y = clamp(headDrag.startY - dy / (headDrag.height * 0.48), -1, 1);
+  }
+  dirty = true;
   updateView();
 }, true);
 
@@ -1291,11 +1469,14 @@ document.addEventListener("pointerdown", (e) => {
     return;
   }
   const button = e.target.closest("button");
-  if (!button) {
+  const cabinButton = button?.closest("#cabin-controls, #mirror-hotspots");
+  if (!button || (cabinButton && !isCloseup(view))) {
     if (ready && !isCloseup(view) && phase !== "paused" && !dialog.open && !headDrag && viewport.contains(e.target)) {
       e.preventDefault();
       const box = viewport.getBoundingClientRect();
       headDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, startX: look.x, startY: look.y,
+        startYaw: explorer.yaw, startPitch: explorer.pitch,
+        button: cabinButton ? { dataset: { ...button.dataset } } : null,
         width: box.width, height: box.height, moved: false };
       captureControl(e);
     }
@@ -1317,7 +1498,7 @@ document.addEventListener("pointerdown", (e) => {
   if (which === "brake") brakeLock = false;
   pointers.set(e.pointerId, which);
   captureControl(e);
-  if (which === "gas" && brakeLock) message("ปล่อยเบรกเท้าที่ค้างไว้ก่อนเร่งรถ");
+  if (!walking() && which === "gas" && brakeLock) message("ปล่อยเบรกเท้าที่ค้างไว้ก่อนเร่งรถ");
   updateUI();
 });
 for (const type of ["pointerup", "pointercancel"]) window.addEventListener(type, releasePointer, true);
@@ -1365,8 +1546,11 @@ const motionKeys = new Set([
   "ArrowLeft",
   "ArrowRight",
   "Space",
+  "ShiftLeft", "ShiftRight",
 ]);
 const shortcut = {
+  KeyF: "interact",
+  KeyN: "city-map",
   KeyB: "belt",
   KeyE: "engine",
   KeyH: "parking",
@@ -1391,17 +1575,18 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     if (panel.classList.contains("fullscreen-fallback"))
       panel.classList.remove("fullscreen-fallback");
-    if (view !== "front" || look.x || look.y) setView("front");
+    if (!walking() && (view !== "front" || look.x || look.y)) setView("front");
     else pause();
     return;
   }
   // Let the standard Space key activate a focused button.
   if (e.code === "Space" && e.target.closest("button")) return;
   if (motionKeys.has(e.code)) {
+    if (e.code.startsWith("Shift") && !walking()) return;
     e.preventDefault();
     if (!e.repeat && canOperate()) {
       if (["KeyS", "ArrowDown", "Space"].includes(e.code)) brakeLock = false;
-      if (["KeyW", "ArrowUp"].includes(e.code) && brakeLock)
+      if (!walking() && ["KeyW", "ArrowUp"].includes(e.code) && brakeLock)
         message("เบรกเท้าค้างอยู่ · กด S แล้วปล่อยเพื่อยกเท้าออกจากเบรก");
       pressed.add(e.code);
       updateUI();
@@ -1447,45 +1632,79 @@ touchLayout.addEventListener("change", () => {
 window.addEventListener("orientationchange", backgroundPause);
 
 function buildHotspots() {
-  const bounds = (x, y, w, h) =>
-    `left:${x / 8}%;top:${100 * cabinY(y)}%;width:${w / 8}%;height:${100 * (cabinY(h) - cabinY(0))}%`;
-  $("#mirror-hotspots").innerHTML = Object.entries(glass).map(([name, points]) => {
-    const xs = points.map(([x]) => x), ys = points.map(([, y]) => y);
-    const x = Math.max(0, Math.min(...xs)), y = Math.min(...ys);
-    return `<button class="mirror-hotspot" data-view="${name}" aria-label="ดู${viewNames[name]}" title="${viewNames[name]}" style="${bounds(x, y, Math.min(800, Math.max(...xs)) - x, Math.max(...ys) - y)}"></button>`;
-  }).join("");
-  const controls = [
-    ["hazards", "ไฟฉุกเฉิน", 309, 259, 21, 24],
-    ["engine", "สตาร์ตหรือดับเครื่อง", 240, 379, 38, 26],
-    ["parking", "เบรกมือไฟฟ้า", 282, 379, 38, 26],
-    ["belt", "เข็มขัดนิรภัย", 324, 379, 38, 26],
-  ];
+  $("#mirror-hotspots").innerHTML = ["rear", "left", "right"]
+    .map(
+      (name) =>
+        `<button class="mirror-hotspot" data-surface="${name}" data-view="${name}" aria-label="ดู${viewNames[name]}" title="${viewNames[name]}"></button>`,
+    )
+    .join("");
   $("#cabin-controls").innerHTML =
-    `<div id="cabin-wheel" class="cabin-wheel" role="slider" tabindex="0" aria-label="พวงมาลัยรถ" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0" style="${bounds(372, 196, 320, 358)}"></div>` +
-    `<button id="dash-console" class="cabin-control" data-view="console" aria-label="ดูจอกลางรถ" style="${bounds(screen.x, screen.y, screen.width, screen.height)}"></button>` +
-    controls.map(([action, label, x, y, w, h]) =>
-      `<button data-act="${action}" class="cabin-control" aria-label="${label}" title="${label}" aria-pressed="false" style="${bounds(x, y, w, h)}"></button>`).join("");
+    '<div id="cabin-wheel" data-surface="wheel" class="cabin-wheel" role="slider" tabindex="0" aria-label="พวงมาลัยรถ" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0"></div>' +
+    '<button id="dash-console" data-surface="console" class="cabin-control" data-view="console" aria-label="ดูจอกลางรถ"></button>' +
+    switches
+      .map(
+        ([action, label]) =>
+          `<button data-act="${action}" data-surface="${action}" class="cabin-control" aria-label="${label}" title="${label}" aria-pressed="false"></button>`,
+      )
+      .join("");
+  for (const el of $$("[data-surface]")) hotspots.set(el.dataset.surface, el);
+}
+function placeHotspots(projection) {
+  for (const [name, el] of hotspots) {
+    if (!projection || walking()) { el.hidden = true; continue; }
+    const points = projectSurface(surfaces[name], projection);
+    el.hidden = !points || (isCloseup(view) && name === "wheel");
+    if (el.hidden) continue;
+    const xs = points.map((p) => p[0]),
+      ys = points.map((p) => p[1]);
+    const x = Math.min(...xs),
+      y = Math.min(...ys),
+      w = Math.max(...xs) - x,
+      h = Math.max(...ys) - y;
+    el.style.left = 100 * x + "%";
+    el.style.top = 100 * y + "%";
+    el.style.width = 100 * w + "%";
+    el.style.height = 100 * h + "%";
+    if (name !== "wheel")
+      el.style.clipPath =
+        "polygon(" +
+        points.map(([a, b]) => (100 * (a - x)) / w + "% " + (100 * (b - y)) / h + "%").join(",") +
+        ")";
+  }
+}
+function updateDiagnostics() {
+  const line = $("#frame-stats");
+  line.hidden = !diagnostics;
+  $("#performance").setAttribute("aria-pressed", String(diagnostics));
+  if (!diagnostics || !world) return;
+  const { fps, ms, tier, calls, lastDraw } = world.stats;
+  const idle = performance.now() / 1000 - lastDraw > 0.55;
+  line.textContent =
+    (idle ? "พักการเรนเดอร์" : fps ? fps.toFixed(1) + " FPS · " + ms.toFixed(1) + " ms" : "รอเฟรมต่อเนื่อง") +
+    " · " +
+    (viewport.dataset.renderer === "canvas" ? "Canvas" : ["Low", "Medium", "High"][tier]) +
+    " · " +
+    calls +
+    (viewport.dataset.renderer === "canvas" ? " meshes" : " draws");
+  for (const [name, value] of Object.entries({
+    headYaw: head.yaw,
+    headPitch: head.pitch,
+    headZoom: head.zoom,
+    carYaw: car.yaw,
+    carX: car.x,
+    carZ: car.z,
+    steer: car.steer,
+    frameMs: ms,
+    fps,
+    walkerX: explorer.x, walkerZ: explorer.z, walkerYaw: explorer.yaw, walkerPitch: explorer.pitch,
+  }))
+    viewport.dataset[name] = value.toFixed(5);
 }
 function resize() {
-  if (!world || !cabin) return;
-  const rect = viewport.getBoundingClientRect(),
-    w = Math.max(1, Math.round(rect.width)),
-    h = Math.max(1, Math.round(rect.height));
-  world.resize(w, h);
-  cabin.resize(w, h, Math.min(devicePixelRatio || 1, 1.8, 1900 / w));
+  if (!world) return;
+  const rect = viewport.getBoundingClientRect();
+  world.resize(Math.max(1, Math.round(rect.width)), Math.max(1, Math.round(rect.height)));
   dirty = true;
-}
-function updateCloseup(dt) {
-  const blend = headDrag?.moved || reducedMotion.matches ? 1 : 1 - Math.exp(-dt * 14);
-  let moved = false;
-  for (const key of ["x", "y", "scale"]) {
-    const diff = targetFrame[key] - frame[key];
-    if (!diff) continue;
-    frame[key] = Math.abs(diff) < 0.0005 ? targetFrame[key] : frame[key] + diff * blend;
-    moved = true;
-  }
-  if (moved) $("#seat").style.transform = `translate(${frame.x * 100}%, ${frame.y * 100}%) scale(${frame.scale})`;
-  return moved;
 }
 let lastFrame = 0;
 function animate(ms) {
@@ -1497,11 +1716,10 @@ function animate(ms) {
   const driving = phase === "running";
   const advance = driving && (!dialog.open || modal === "equipment");
   const i = inputs();
-  const blend = headDrag?.moved || reducedMotion.matches ? 1 : 1 - Math.exp(-dt * 17);
-  const yaw = look.x * headYawLimit, pitch = -look.y * headPitchLimit;
-  eyes.yaw = Math.abs(yaw - eyes.yaw) < 0.0005 ? yaw : eyes.yaw + (yaw - eyes.yaw) * blend;
-  eyes.pitch = Math.abs(pitch - eyes.pitch) < 0.0005 ? pitch : eyes.pitch + (pitch - eyes.pitch) * blend;
-  const observedView = observedDirection(view, eyes);
+  const target = viewTarget(view, look);
+  easeHead(head, target, dt, reducedMotion.matches);
+  const aimed = !isCloseup(view) || (Math.abs(head.yaw-target.yaw)<0.09 && Math.abs(head.pitch-target.pitch)<0.08);
+  const observedView = aimed ? observedDirection(view, head) : "looking";
   if (advance) {
     let left = dt;
     while (left > 0 && phase === "running") {
@@ -1509,9 +1727,12 @@ function animate(ms) {
       left -= step;
       sessionTime += step;
       const oldBlocked = car.blocked;
-      car.tick(step, i);
+      if (walking()) explorer.tick(step, {
+        forward: i["walk-forward"], backward: i["walk-backward"], left:i["walk-left"], right:i["walk-right"], run:i["walk-run"],
+      }, walkable, car);
+      else car.tick(step, i);
       if (car.blocked && !oldBlocked && sessionTime - lastAdvice > 2.5) {
-        message("ถึงขอบทางหรือกรวยแล้ว · หยุดรถและถอยออกอย่างช้า ๆ");
+        message(mode === "city" ? "ถึงขอบถนนแล้ว · หยุดแล้วถอยกลับเข้าสู่ช่องทาง" : "ถึงขอบทางหรือกรวยแล้ว · หยุดรถและถอยออกอย่างช้า ๆ");
         lastAdvice = sessionTime;
       }
       if (mode === "lesson" && training.tick(step, car, i, observedView)) {
@@ -1536,28 +1757,23 @@ function animate(ms) {
         setView("front");
       }
     }
-    if (car.kmh > 20.5 && sessionTime - lastAdvice > 5) {
+    if (mode !== "city" && car.kmh > 20.5 && sessionTime - lastAdvice > 5) {
       message("จำกัดความเร็ว 20 กม./ชม. · ถอนคันเร่งแล้วค่อย ๆ เบรก");
       lastAdvice = sessionTime;
     }
   }
-  const zooming = updateCloseup(dt);
   const traffic = mode === "lesson" ? training.traffic : null;
   const pedestrian = mode === "lesson" ? training.pedestrian : null;
   const pose = [
     view,
-    eyes.yaw.toFixed(4), eyes.pitch.toFixed(4), car.gear,
+    explorer.mode, walking() && explorer.x.toFixed(3), walking() && explorer.z.toFixed(3), walking() && explorer.yaw.toFixed(4), walking() && explorer.pitch.toFixed(4),
+    head.yaw.toFixed(4), head.pitch.toFixed(4), head.x.toFixed(4), head.y.toFixed(4), head.z.toFixed(4), head.zoom.toFixed(4), car.gear,
     (car.signal || car.hazards) && flashOn(time),
     traffic?.x.toFixed(2), traffic?.z.toFixed(2), pedestrian?.x.toFixed(2),
     car.x.toFixed(3),
     car.z.toFixed(3),
     car.yaw.toFixed(5),
   ].join("|");
-  if (dirty || zooming || pose !== poseKey) {
-    world.setTraffic(traffic, pedestrian);
-    world.render(car, view, time, dirty, eyes, frame);
-    poseKey = pose;
-  }
   const dash = [
     view,
     car.steer.toFixed(3),
@@ -1570,8 +1786,18 @@ function animate(ms) {
     car.signal || car.hazards ? flashOn(time) : false,
     car.x.toFixed(1), car.z.toFixed(1), car.yaw.toFixed(2),
   ].join("|");
-  if (dirty || zooming || dash !== cabinKey) {
-    cabin.draw(car, time, frame);
+  if (dirty || world.needsFrame(time) || pose !== poseKey || dash !== cabinKey) {
+    world.setTraffic(traffic, pedestrian);
+    const projection = world.render(car, view, time, dirty, head, pose, renderOptions());
+    if (dirty || pose !== poseKey) placeHotspots(projection);
+    poseKey = pose;
+    if (!triedSoftware && viewport.dataset.renderer === "webgl" && world.stats.slowAtMinimum >= 4000 &&
+        query.get("graphics") !== "webgl") {
+      triedSoftware = true;
+      void compareRenderers(world);
+    }
+  } else world.idle();
+  if (dirty || dash !== cabinKey) {
     panel.classList.toggle("indicators-lit", Boolean(car.signal || car.hazards) && flashOn(time));
     const wheelValue = String(Math.round(100 * car.steer / maxRoadSteer));
     wheelPad.setAttribute("aria-valuenow", wheelValue);
@@ -1582,6 +1808,7 @@ function animate(ms) {
   dirty = false;
   if (time - lastUI > 0.1) {
     updateUI();
+    updateDiagnostics();
     lastUI = time;
   }
   if (time - lastSound > 0.1) {
@@ -1597,16 +1824,56 @@ function withLoadTimeout(promise, label, ms = 25000) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 function firstFrame() {
+  world.setMap(activeMap());
+  world.setAtmosphere(atmosphere);
   world.setTarget(mode === "lesson" ? training.target : null);
   world.setTraffic(mode === "lesson" ? training.traffic : null, mode === "lesson" ? training.pedestrian : null);
   resize();
-  world.render(car, view, 0, true, eyes, frame);
-  cabin.draw(car, 0, frame);
+  placeHotspots(world.render(car, view, 0, true, head, "", renderOptions()));
+}
+async function compareRenderers(current) {
+  // Prepare the replacement offscreen. Captured pointers, the active lesson and
+  // the simulation live on the panel and continue during asynchronous loading.
+  let candidate;
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.id = "world";
+    canvas.setAttribute("aria-hidden", "true");
+    const { createFallback } = await import("./fallback.js");
+    candidate = await withLoadTimeout(createFallback(canvas), "Canvas comparison");
+    if (document.hidden || current !== world || current.stats.slowAtMinimum < 4000) {
+      triedSoftware = false;
+      return;
+    }
+    const rect = viewport.getBoundingClientRect();
+    candidate.resize(Math.max(1, Math.round(rect.width)), Math.max(1, Math.round(rect.height)));
+    candidate.setMap(activeMap());
+    candidate.setAtmosphere(atmosphere);
+    candidate.setTarget(mode === "lesson" ? training.target : null);
+    candidate.setTraffic(
+      mode === "lesson" ? training.traffic : null,
+      mode === "lesson" ? training.pedestrian : null,
+    );
+    candidate.render(car, view, performance.now() / 1000, true, head, poseKey, renderOptions());
+    const start = performance.now();
+    const projection = candidate.render(car, view, start / 1000, true, head, poseKey, renderOptions());
+    // Include the cost of a fully refreshed set of mirrors in the trial.
+    if (performance.now() - start > current.stats.ms * 0.72) return;
+    $("#world").replaceWith(canvas);
+    world = candidate;
+    viewport.dataset.renderer = "canvas";
+    placeHotspots(projection);
+    current.dispose();
+    dirty = true;
+  } catch (error) {
+    console.warn("DriveLab: could not compare renderers", error);
+  } finally {
+    if (candidate && candidate !== world) candidate.dispose?.();
+  }
 }
 async function init() {
   buildHotspots();
-  resetSession();
-  cabin = await withLoadTimeout(createCockpit($("#cabin")), "Cockpit");
+  resetSession(query.get("map") === "bangkok" ? "city" : mode);
   const manager = new LoadingManager();
   const loaded = new Promise((resolve) => {
     manager.onLoad = resolve;
@@ -1617,6 +1884,7 @@ async function init() {
     firstFrame();
     viewport.dataset.renderer = "webgl";
   } catch (error) {
+    world?.dispose?.();
     console.warn("DriveLab: switching to Canvas renderer", error);
     $("#startup-detail").textContent = "กำลังเปิดโหมดแสดงผลสำรองสำหรับอุปกรณ์นี้";
     const fresh = document.createElement("canvas");
@@ -1629,9 +1897,11 @@ async function init() {
     viewport.dataset.renderer = "canvas";
   }
   ready = true;
+  if (mode === "city") begin();
   viewport.classList.add("scene-ready");
   $("#startup-status").hidden = true;
   $("#world").addEventListener("webglcontextlost", (event) => {
+    if (event.target !== $("#world")) return;
     event.preventDefault();
     backgroundPause();
     message("การแสดงผลหยุดชั่วคราว กำลังคืนภาพสนามฝึก");
@@ -1642,6 +1912,7 @@ async function init() {
   });
   new ResizeObserver(resize).observe(viewport);
   updateUI(true);
+  updateDiagnostics();
   requestAnimationFrame(animate);
 }
 $("#startup-retry").addEventListener("click", () => location.reload());

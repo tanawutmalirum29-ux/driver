@@ -779,6 +779,9 @@ function updateUI(force = false) {
     el.classList.toggle("pressed", !!i[el.dataset.hold] && phase === "running"),
   );
   updateExplorationUI();
+  // Mode, pause state and diagnostic coordinates describe the same instant.
+  // Rapid entry/exit must not expose a new mode with the previous frame's pose.
+  updateDiagnostics();
 }
 
 function updateExplorationUI() {
@@ -1808,7 +1811,6 @@ function animate(ms) {
   dirty = false;
   if (time - lastUI > 0.1) {
     updateUI();
-    updateDiagnostics();
     lastUI = time;
   }
   if (time - lastSound > 0.1) {

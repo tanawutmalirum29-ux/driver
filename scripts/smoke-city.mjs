@@ -275,11 +275,24 @@ async function touchWalking(page, name) {
   assert.deepEqual((await state(page)).car, before.car);
   await page.locator("#explore-action").tap();
   await playerMode(page, "driving");
-  await page.locator("#explore-action").tap();
-  await playerMode(page, "walking");
-  await page.keyboard.press("Escape");
+  // Keep both UI transitions in one browser task: the walking snapshot must
+  // describe the new exit immediately, before the next animation-frame update.
+  const transition = await page.evaluate(() => {
+    document.querySelector("#explore-action").click();
+    document.querySelector("#screen-pause").click();
+    const d = document.querySelector("#viewport").dataset;
+    return {
+      mode: d.playerMode,
+      paused: !document.querySelector("#pause-veil").hidden,
+      walker: { x: +d.walkerX, z: +d.walkerZ, yaw: +d.walkerYaw, pitch: +d.walkerPitch },
+    };
+  });
+  assert.equal(transition.mode, "walking");
+  assert.equal(transition.paused, true);
+  assert.deepEqual(transition.walker, before.walker,
+    "Exit and pause must publish the fresh walking position in the same UI task");
   await page.locator("#pause-veil").waitFor();
-  const paused = (await state(page)).walker;
+  const paused = transition.walker;
   await pointer(page, backward, "pointerdown", 73);
   await page.waitForTimeout(180);
   await pointer(page, backward, "pointerup", 73);

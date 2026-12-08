@@ -83,6 +83,7 @@ const notices = await Promise.all(
     "public/assets/OFL-BarlowCondensed.txt",
     "node_modules/three/LICENSE",
     "node_modules/lucide/LICENSE",
+    "public/map-attribution.txt",
   ].map((path) => readFile(new URL(path, root), "utf8")),
 );
 html = html.replace(

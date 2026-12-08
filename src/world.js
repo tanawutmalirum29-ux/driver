@@ -902,7 +902,7 @@ function createPedestrian(scene) {
   return position => {
     person.visible = Boolean(position);
     if (!position) return;
-    person.position.set(position.x, 0, position.z);
+    person.position.set(position.x, position.y || 0, position.z);
     const stride = pedestrianStride(position.x);
     for (const { side, leg, arm } of limbs) {
       leg.rotation.z = side * stride * 0.52;
@@ -1040,7 +1040,13 @@ export function createWorld(canvas, loadManager) {
       feed.target.setSize(w, Math.max(16, Math.round((w * feed.surface.height) / feed.surface.width)));
       feed.revision = -1;
     }
+    updateFog();
     nextFeed = 0;
+  }
+  function updateFog() {
+    const density = atmosphere === "rain" ? 0.0033 : atmosphere === "night" ? 0.0018 : 0.0012;
+    // Distant geometry disappears inside the haze before the map's chunk cutoff.
+    scene.fog.density = mapId === "training" ? 0.0035 : Math.max(density, [0.0042, 0.0027, 0.0019][meter.stats.tier]);
   }
   function applyAtmosphere() {
     const name = mapId === "training" ? "daylight" : atmosphere;
@@ -1052,7 +1058,7 @@ export function createWorld(canvas, loadManager) {
     }[name];
     scene.background = name === "daylight" && skyTexture ? skyTexture : new THREE.Color(palette[0]);
     scene.fog.color.setHex(palette[0]);
-    scene.fog.density = mapId === "training" ? 0.0035 : name === "rain" ? 0.0033 : name === "night" ? 0.0018 : 0.0012;
+    updateFog();
     ambient.intensity = palette[1];
     ambient.color.setHex(name === "night" ? 0xa9c3e4 : 0xf3f7ff);
     sun.intensity = palette[2];
@@ -1068,12 +1074,12 @@ export function createWorld(canvas, loadManager) {
       return qualityDirty || time >= nextFeed;
     },
     setMap(id) {
-      if (id !== "training" && id !== "bangkok") return;
-      mapId = id;
-      if (id === "bangkok" && !city) city = createCityWorld(scene);
-      trainingScene.visible = id === "training";
-      if (city) city.group.visible = id === "bangkok";
-      rig.camera.far = id === "bangkok" ? 1800 : 450;
+      if (!["training", "rama2", "bangkok"].includes(id)) return;
+      mapId = id === "rama2" || id === "bangkok" ? "rama2" : "training";
+      if (mapId === "rama2" && !city) city = createCityWorld(scene);
+      trainingScene.visible = mapId === "training";
+      if (city) city.group.visible = mapId === "rama2";
+      rig.camera.far = mapId === "rama2" ? 1800 : 450;
       rig.camera.updateProjectionMatrix();
       for (const feed of feeds) {
         feed.camera.far = rig.camera.far;
@@ -1095,8 +1101,8 @@ export function createWorld(canvas, loadManager) {
     },
     setTraffic(position, pedestrian) {
       setPedestrian(pedestrian);
-      otherSedan.position.set(position?.x ?? 23, 0.03, position?.z ?? 5.7);
-      otherSedan.rotation.y = -(position?.yaw ?? 1.22);
+      otherSedan.position.set(position?.x ?? 23, (position?.y || 0) + 0.03, position?.z ?? 5.7);
+      otherSedan.rotation.set(position?.pitch || 0, -(position?.yaw ?? 1.22), 0, "YXZ");
     },
     setTarget(target) {
       for (const [key, g] of Object.entries(targetGroups)) g.visible = key === target;
@@ -1105,14 +1111,14 @@ export function createWorld(canvas, loadManager) {
     render(car, view, time, force, head, sceneKey, options = {}) {
       if (qualityDirty) applyQuality();
       const observer = options.walker || car;
-      if (mapId === "bangkok") city.update({ x: observer.x, z: observer.z, time, quality: meter.stats.tier, atmosphere });
-      exterior.position.set(car.x, 0, car.z);
-      exterior.rotation.y = -car.yaw;
+      if (mapId === "rama2") city.update({ x: observer.x, y: observer.y || 0, z: observer.z, time, quality: meter.stats.tier, atmosphere });
+      exterior.position.set(car.x, car.y || 0, car.z);
+      exterior.rotation.set(car.pitch || 0, -car.yaw, 0, "YXZ");
       exterior.userData.indicators.forEach((lamps, i) => { lamps.visible = car.indicating(i ? "right" : "left") && Math.floor(time / .34) % 2 === 0; });
       if (options.walker) {
         cockpit.body.visible = false;
         exterior.visible = true;
-        walkingCamera.position.set(observer.x, observer.height || 1.67, observer.z);
+        walkingCamera.position.set(observer.x, (observer.y || 0) + (observer.height || 1.67), observer.z);
         walkingCamera.rotation.set(observer.pitch || 0, -observer.yaw, 0, "YXZ");
         walkingCamera.aspect = width / height;
         walkingCamera.fov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(Math.PI / 3) / walkingCamera.aspect)), 56, 82);
@@ -1121,7 +1127,7 @@ export function createWorld(canvas, loadManager) {
         renderer.setRenderTarget(null);
         renderer.render(scene, walkingCamera);
         qualityDirty = meter.sample(time, renderer.info.render.calls);
-        nextFeed = mapId === "bangkok" ? time + 1 / 24 : Infinity;
+        nextFeed = mapId === "rama2" ? time + 1 / 24 : Infinity;
         return null;
       }
       cockpit.body.visible = true;
@@ -1174,10 +1180,12 @@ export function createWorld(canvas, loadManager) {
       renderer.setRenderTarget(null);
       renderer.render(scene, rig.camera);
       qualityDirty = meter.sample(time, renderer.info.render.calls);
-      if (mapId === "bangkok") nextFeed = Math.min(nextFeed, time + 1 / 24);
+      if (mapId === "rama2") nextFeed = Math.min(nextFeed, time + 1 / 24);
       return projection;
     },
     dispose() {
+      city?.dispose();
+      city = null;
       const geometry = new Set(),
         materials = new Set(),
         textures = new Set();

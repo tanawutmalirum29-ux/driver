@@ -50,11 +50,11 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npx playwright install --with-deps chromium webkit
-      - name: Drive and walk through Bangkok on desktop and touch devices
+      - name: Drive and walk through Rama II on desktop and touch devices
         run: npm run test:city
         env:
           DRIVELAB_CITY_EVIDENCE: test-results/city-build
-      - name: Check the published Bangkok city and walking controls
+      - name: Check the published Rama II city and walking controls
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: npm run test:city
         env:
@@ -63,6 +63,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: bangkok-city-evidence
+          name: rama2-city-evidence
           path: test-results/
           if-no-files-found: ignore

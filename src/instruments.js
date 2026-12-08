@@ -215,16 +215,26 @@ export function createInstruments() {
           c.fillStyle = "#2c4345";
           c.fillRect(205, 0, 307, h);
           c.translate(349, 143);
-          c.scale(car.mapId === "bangkok" ? .65 : 2.4, car.mapId === "bangkok" ? .65 : 2.4);
+          const inCity = car.mapId === cityMap.id || car.mapId === "bangkok";
+          c.scale(inCity ? .65 : 2.4, inCity ? .65 : 2.4);
           c.rotate(-car.yaw);
           c.translate(-car.x, -car.z);
-          if (car.mapId === "bangkok") {
+          if (inCity) {
             const stroke = (points, color, width) => {
               c.beginPath(); points.forEach((p,i) => i ? c.lineTo(p.x,p.z) : c.moveTo(p.x,p.z));
               c.lineWidth = width; c.strokeStyle = color; c.lineJoin="round"; c.stroke();
             };
-            stroke(cityMap.river, "#3b7987", cityMap.riverWidth);
-            for (const road of cityMap.roads) stroke(road.points, "#91a49e", road.width);
+            for (const area of cityMap.waterAreas || []) {
+              c.beginPath(); area.points.forEach((p,i) => i ? c.lineTo(p.x,p.z) : c.moveTo(p.x,p.z));
+              c.closePath(); c.fillStyle="#3b7987"; c.fill();
+            }
+            for (const road of cityMap.roads) {
+              const raised = (road.level || 0) > 0;
+              c.globalAlpha = raised && (car.y || 0) < 1 ? .55 : 1;
+              c.setLineDash(raised ? [10,5] : []);
+              stroke(road.points, road.kind === "expressway" ? "#82b0ed" : raised ? "#e7c67d" : "#91a49e", raised ? road.width*.55 : road.width);
+            }
+            c.globalAlpha=1; c.setLineDash([]);
           } else for (const road of roads) {
               c.fillStyle = "#657775";
               c.fillRect(road.x - road.w / 2, road.z - road.d / 2, road.w, road.d);
@@ -237,7 +247,7 @@ export function createInstruments() {
           c.lineTo(349, 146);
           c.lineTo(337, 153);
           c.fill();
-          text(c, car.mapId === "bangkok" ? "BANGKOK" : "DRIVE LAB", 19, 28, 17, "#9cd8c9", "left");
+          text(c, inCity ? "RAMA II" : "DRIVE LAB", 19, 28, 17, "#9cd8c9", "left");
           text(c, car.gear, 19, 108, 69, "#f0efe7", "left");
           text(
             c,
@@ -248,7 +258,7 @@ export function createInstruments() {
             "#c3d0c8",
             "left",
           );
-          text(c, "TRAINING GROUND", 221, 25, 13, "#d6e6df", "left");
+          text(c, inCity ? ((car.y || 0)>17 ? "EXPRESSWAY" : (car.y || 0)>1 ? "BRIDGE / RAMP" : "RAMA II / LOCAL") : "TRAINING GROUND", 221, 25, 13, "#d6e6df", "left");
         }
       });
     },

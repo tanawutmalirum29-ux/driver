@@ -1,6 +1,6 @@
 {
   "name": "drivelab-simulator",
-  "version": "1.4.1",
+  "version": "1.6.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,7 +10,8 @@
     "test": "node --test",
     "standalone": "node scripts/standalone.mjs",
     "test:browser": "node scripts/smoke-browser.mjs",
-    "test:city": "node scripts/smoke-city.mjs"
+    "test:city": "node scripts/smoke-city.mjs",
+    "build:rama2-collision": "node scripts/build-rama2-collision.mjs"
   },
   "dependencies": {
     "lucide": "0.468.0",

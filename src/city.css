@@ -132,3 +132,20 @@
   .touch-layout .walking .city-map-mini { bottom:126px; }
   .touch-layout .walking .explore-action { bottom:93px; }
 }
+
+.atlas-legend .legend-bridge { background:#e7c67d; border-radius:2px; width:14px; height:3px; vertical-align:middle; }
+.atlas-legend .legend-expressway { background:#82b0ed; border-radius:2px; width:14px; height:3px; vertical-align:middle; }
+.atlas-credit { margin:6px 0 12px; font-size:10px; color:#a8bcbc; line-height:1.6; }
+.atlas-credit a { color:#acd8cd; text-underline-offset:3px; }
+.atlas-level-note { padding:9px 12px; border-left:2px solid #82b0ed; background:#263746; border-radius:3px; }
+.atlas-actions button:disabled { opacity:.45; cursor:default; }
+.city-dialog .dialog-header p { max-width:660px; line-height:1.7; }
+.city-dialog .dialog-header { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; margin-bottom:18px; }
+.city-dialog .dialog-header > div { min-width:0; }
+.city-dialog .dialog-header h2 { margin:6px 0 8px; }
+.city-dialog .dialog-header p { margin:0; font-size:13px; }
+.city-dialog .dialog-header .square-tool { flex:none; margin:0; }
+.district-pin text { font:bold 70px sans-serif; }
+.district-pin .pin-leader { fill:none; stroke:#b2cdca; stroke-width:5; }
+.district-pin.active .pin-leader { stroke:#ffd3a6; }
+.district-pin .pin-anchor { stroke-width:2; }

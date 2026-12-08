@@ -1,0 +1,20 @@
+Rama II / Bang Khun Thian map
+
+Based on the user's rama2_threejs_map_pack(1).zip, version 3.0.
+Road geometry includes OpenStreetMap data: © OpenStreetMap contributors.
+https://www.openstreetmap.org/copyright
+OpenStreetMap data is available under the Open Database License (ODbL).
+https://opendatacommons.org/licenses/odbl/1-0/
+
+The map database is provided in src/rama2/layout.json and surfaces.json in the
+public source repository: https://github.com/tanawutmalirum29-ux/driver
+This game models a bounded area and is not a live traffic or navigation service.
+
+Road references: Bangkok Metropolitan Administration and Expressway Authority
+of Thailand; see docs/rama2/README.md for source URLs and modeling assumptions.
+Central Rama 2 exterior references: Imaginary Objects, Archive Studio,
+Central Pattana and Trusty Project Management. Photographs were used as visual
+references, not redistributed as textures. Building dimensions are approximate.
+
+Three.js is supplied by the host project under its MIT license; no second copy
+of the Three.js runtime from the uploaded archive is included.

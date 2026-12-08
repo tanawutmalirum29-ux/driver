@@ -40,7 +40,7 @@ export function mount() {
     </div></header>
     <main>
       <div class="page-lead"><div class="title-block"><div class="eyebrow"><b></b> TRAINING GROUND</div><h1>สนามฝึกขับรถ<span class="title-dot">.</span></h1><p>ฝึกขับรถเก๋งเกียร์อัตโนมัติ ผ่านมุมมองคนขับเสมือนจริง</p></div>
-        <div class="mode-switch" role="group" aria-label="โหมดการฝึก"><button data-mode="lesson">${icon("book", 16)} ฝึกตามบทเรียน</button><button data-mode="free">${icon("route", 16)} ขับอิสระ</button><button data-mode="city">${icon("pin", 16)} สำรวจกรุงเทพฯ</button></div>
+        <div class="mode-switch" role="group" aria-label="โหมดการฝึก"><button data-mode="lesson">${icon("book", 16)} ฝึกตามบทเรียน</button><button data-mode="free">${icon("route", 16)} ขับอิสระ</button><button data-mode="city">${icon("pin", 16)} สำรวจพระราม 2</button></div>
       </div>
       <div class="workspace-grid">
         <section class="screen-panel panel" id="screen-panel" aria-label="หน้าจอจำลองการขับรถ">
@@ -51,8 +51,8 @@ export function mount() {
             </div>
             <div class="view-footer"><button class="mirror-trigger" data-act="mirror">${icon("mirror", 16)}<span>ดูกระจก</span>${keycap("M")}</button><button class="glass-btn cockpit-equip" data-act="equipment" title="อุปกรณ์ในรถ" aria-label="อุปกรณ์ในรถ">${icon("settings", 17)}</button></div>
             <div id="inspect-tools" class="inspect-tools" hidden><button data-view="front">${icon("return", 15)} กลับมองหน้า</button></div>
-            <div class="city-hud" id="city-hud" hidden><small>BANGKOK / กรุงเทพฯ ฉบับย่อ</small><strong id="city-location"></strong><span id="city-street"></span></div>
-            <button class="city-map-mini" data-act="city-map" id="city-map-mini" aria-label="เปิดแผนที่เมือง" hidden><canvas id="city-minimap" width="240" height="240" aria-label="ตำแหน่งบนแผนที่เมือง"></canvas><span>แผนที่เมือง · N</span></button>
+            <div class="city-hud" id="city-hud" hidden><small>RAMA II / พระราม 2 · บางขุนเทียน</small><strong id="city-location"></strong><span id="city-street"></span></div>
+            <button class="city-map-mini" data-act="city-map" id="city-map-mini" aria-label="เปิดแผนที่พระราม 2" hidden><canvas id="city-minimap" width="240" height="240" aria-label="ตำแหน่งบนแผนที่พระราม 2"></canvas><span>พระราม 2 · แผนที่</span></button>
             <div class="city-rain" id="city-rain" hidden></div>
             <span id="walk-car-distance" class="walk-car-distance" hidden></span>
             <button id="explore-action" class="explore-action" data-act="interact" hidden><span>ลงรถเดิน</span><kbd>F</kbd></button>

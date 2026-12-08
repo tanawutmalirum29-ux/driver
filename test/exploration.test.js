@@ -173,3 +173,46 @@ test("driving mode ignores walking controls and reset releases walking motion", 
   assert.equal(explorer.distance, 0);
   assert.equal(explorer.speed, 0);
 });
+
+test("walking and exiting on a ramp preserve height, and entry rejects a different deck", () => {
+  const height = (_x, z, y) => {
+    const surface = 6 - z * 0.12;
+    return Math.abs(surface - y) < 0.85 ? surface : null;
+  };
+  const car = parked({ y: 6, pitch: Math.atan(0.12) }), explorer = new Explorer(height);
+  assert.equal(explorer.exit(car, open).ok, true);
+  near(explorer.y, 6 - explorer.z * 0.12);
+  explorer.look(0);
+  walk(explorer, 2, { forward: true }, (_x, _z, _r, y) => y > 5, car);
+  near(explorer.y, 6 - explorer.z * 0.12);
+  near(explorer.observer.y, explorer.y);
+  explorer.x = 1.62; explorer.z = -0.15; explorer.y = 0;
+  assert.equal(explorer.canEnter(car), false, "a car directly above is not reachable");
+  explorer.y = 6.018;
+  assert.equal(explorer.canEnter(car), true);
+  assert.equal(explorer.enter(car).ok, true);
+  near(car.y, 6);
+});
+
+test("walking cannot leave an elevated surface and fall onto the ground below", () => {
+  const car = parked({ y: 6 }), explorer = new Explorer((_x, z) => z >= -1 ? 6 : 0);
+  assert.equal(explorer.exit(car, open).ok, true);
+  explorer.x = 10;
+  explorer.look(0);
+  walk(explorer, 3, { forward: true }, open, car);
+  assert.equal(explorer.y, 6);
+  assert.ok(explorer.z >= -1);
+  assert.equal(explorer.blocked, true);
+  assert.equal(overlapsParkedCar(car.x, car.z, car, walkingRadius, 0), false,
+    "a parked car on the deck does not block a person beneath it");
+});
+
+test("exit refuses unsupported door space and reset copies the car's road height", () => {
+  const car = parked({ y: 11.8 }), explorer = new Explorer(() => null);
+  assert.equal(explorer.exit(car, open).ok, false);
+  explorer.setGroundHeight((_x, _z, y) => y);
+  explorer.reset(car);
+  assert.equal(explorer.y, 11.8);
+  assert.equal(explorer.exit(car, open).ok, true);
+  assert.equal(explorer.y, 11.8);
+});

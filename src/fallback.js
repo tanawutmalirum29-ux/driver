@@ -103,7 +103,7 @@ export async function createFallback(canvas) {
     [-11, -58, 10],
   );
   function paint(ctx, camera, vw, vh, ownCar = null, time = 0) {
-    if (mapId === "bangkok") {
+    if (mapId === "rama2") {
       city ??= createCanvasCity(cityMap);
       city.paint(ctx, camera, vw, vh, atmosphere, time, ownCar);
       return;
@@ -398,14 +398,14 @@ export async function createFallback(canvas) {
     idle: meter.idle,
     needsFrame(time) {
       return !disposed && (qualityDirty || time >= nextFeed ||
-        (mapId === "bangkok" && atmosphere === "rain" && time - weatherFrame > 0.08));
+        (mapId === "rama2" && atmosphere === "rain" && time - weatherFrame > 0.08));
     },
     setMap(id) {
-      mapId = id === "bangkok" ? "bangkok" : "training";
-      rig.camera.far = mapId === "bangkok" ? 1500 : 450;
+      mapId = id === "rama2" || id === "bangkok" ? "rama2" : "training";
+      rig.camera.far = mapId === "rama2" ? 1500 : 450;
       rig.camera.updateProjectionMatrix();
       for (const feed of feeds) { feed.camera.far = rig.camera.far; feed.key = null; }
-      if (mapId === "bangkok") city ??= createCanvasCity(cityMap);
+      if (mapId === "rama2") city ??= createCanvasCity(cityMap);
       qualityDirty = true;
     },
     setAtmosphere(name) {
@@ -432,7 +432,7 @@ export async function createFallback(canvas) {
       weatherFrame = time;
       if (options.walker) {
         const walker = options.walker;
-        walkingCamera.position.set(walker.x, walker.height ?? 1.68, walker.z);
+        walkingCamera.position.set(walker.x, (walker.y || 0) + (walker.height ?? 1.68), walker.z);
         walkingCamera.rotation.set(walker.pitch || 0, -walker.yaw, 0, "YXZ");
         if (walkingCamera.aspect !== width / height) {
           walkingCamera.aspect = width / height;

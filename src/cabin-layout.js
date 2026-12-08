@@ -132,8 +132,8 @@ export function createRig() {
     camera,
     eye,
     update(car, head, aspect) {
-      vehicle.position.set(car.x, 0, car.z);
-      vehicle.rotation.y = -car.yaw;
+      vehicle.position.set(car.x, car.y || 0, car.z);
+      vehicle.rotation.set(car.pitch || 0, -car.yaw, 0, "YXZ");
       pivot.position.set(neck.x + head.x, neck.y + head.y, neck.z + head.z);
       pivot.rotation.set(head.pitch, -head.yaw, 0, "YXZ");
       // Limit vertical distortion on tall screens and keep useful vertical sight on ultrawide screens.

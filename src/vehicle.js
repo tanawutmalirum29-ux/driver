@@ -5,6 +5,8 @@ export const steeringRatio = 15;
 export const wheelbase = 2.65;
 export const flashOn = (time) => Math.floor(time / 0.34) % 2 === 0;
 
+const levelGround = (_x, _z, y = 0) => y;
+
 export const gears = ["P", "R", "N", "D"];
 export const gearNames = {
   P: "จอด",
@@ -17,14 +19,17 @@ const toward = (value, target, amount) =>
   Math.sign(target - value) * Math.min(Math.abs(target - value), amount);
 
 export class Vehicle {
-  constructor(setup = {}, collision = canDrive) {
+  constructor(setup = {}, collision = canDrive, groundHeight = levelGround) {
     this.collision = collision;
+    this.groundHeight = groundHeight;
     Object.assign(
       this,
       {
         x: -2.7,
+        y: 0,
         z: 55,
         yaw: 0,
+        pitch: 0,
         speed: 0,
         steer: 0,
         gas: 0,
@@ -102,7 +107,10 @@ export class Vehicle {
     this.belt = !this.belt;
   }
 
-  tick(dt, inputs) {
+  tick(dt, inputs = {}) {
+    if (!Number.isFinite(dt) || dt <= 0) return;
+    // Background-tab stalls must not jump over a barrier or a bridge ramp.
+    dt = Math.min(dt, 0.25);
     this.brake = toward(this.brake, inputs.brake ? 1 : 0, dt * 6);
     this.gas = toward(this.gas, inputs.gas && !inputs.brake ? 1 : 0, dt * 2.6);
     const steerLimit = maxRoadSteer / (1 + Math.abs(this.speed) * 0.034);
@@ -137,17 +145,34 @@ export class Vehicle {
       if (this.brake > 0.8 && Math.abs(speed) < 0.065) speed = 0;
     }
     const yawChange = (speed * Math.tan(this.steer) * dt) / wheelbase;
-    const middleYaw = this.yaw + yawChange * 0.5;
-    const x = this.x + Math.sin(middleYaw) * speed * dt;
-    const z = this.z - Math.cos(middleYaw) * speed * dt;
+    // Check the swept motion at a finer spacing than the narrowest barrier.
+    // Retain the last supported level when roads cross above or below us.
+    const steps = Math.max(1, Math.ceil(Math.abs(speed * dt) / 0.15), Math.ceil(Math.abs(yawChange) / 0.035));
+    const stepYaw = yawChange / steps, distance = speed * dt / steps;
     this.blocked = false;
-    if (speed !== 0 && !this.collision(x, z, this.yaw + yawChange)) {
-      this.blocked = true;
-      speed = 0;
-    } else {
+    for (let i = 0; i < steps && speed !== 0; i++) {
+      const middleYaw = this.yaw + stepYaw * 0.5;
+      const x = this.x + Math.sin(middleYaw) * distance;
+      const z = this.z - Math.cos(middleYaw) * distance;
+      const y = this.groundHeight(x, z, this.y);
+      // A road may slope but cannot raise/lower the car discontinuously.
+      const continuous = Number.isFinite(y) && Math.abs(y - this.y) <= 0.08 + Math.abs(distance) * 0.5;
+      if (!continuous || !this.collision(x, z, this.yaw + stepYaw, y)) {
+        this.blocked = true;
+        speed = 0;
+        break;
+      }
       this.x = x;
+      this.y = y;
       this.z = z;
-      this.yaw += yawChange;
+      this.yaw += stepYaw;
+    }
+    const halfAxle = wheelbase / 2, sx = Math.sin(this.yaw) * halfAxle, sz = -Math.cos(this.yaw) * halfAxle;
+    const front = this.groundHeight(this.x + sx, this.z + sz, this.y);
+    const rear = this.groundHeight(this.x - sx, this.z - sz, this.y);
+    if (Number.isFinite(front) && Number.isFinite(rear) && Math.abs(front - rear) < wheelbase * 0.5) {
+      const pitch = Math.atan2(front - rear, wheelbase);
+      this.pitch += (pitch - this.pitch) * (1 - Math.exp(-dt * 12));
     }
     this.speed = speed;
     const rpm = this.engine

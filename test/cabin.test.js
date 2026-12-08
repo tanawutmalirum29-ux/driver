@@ -106,6 +106,31 @@ test("each mirror maps its glass corners through a reflected eye, including afte
       close(incoming.reflect(m.normal).distanceTo(m.centre.clone().sub(virtual).normalize()), 0);
     }
 });
+test("ramp elevation moves the vehicle, head and mirror cameras together without moving controls", () => {
+  const rig = createRig(), car = new Vehicle({ x: 20, z: -30, yaw: 0.9 });
+  rig.update(car, front, 1.8);
+  const baseline = surfaces.console.centre.clone().applyMatrix4(localProjection(rig));
+  const levelLookY = rig.camera.getWorldDirection(new Vector3()).y;
+  car.y = 11.8; car.pitch = 0.12;
+  rig.update(car, front, 1.8);
+  close(rig.vehicle.position.y, 11.8);
+  close(rig.vehicle.rotation.x, 0.12);
+  close(baseline.distanceTo(surfaces.console.centre.clone().applyMatrix4(localProjection(rig))), 0);
+  const eye = rig.camera.getWorldPosition(new Vector3());
+  assert.ok(eye.y > 12.8 && eye.y < 13.4);
+  assert.ok(rig.camera.getWorldDirection(new Vector3()).y > levelLookY + 0.11);
+  const feed = new PerspectiveCamera(50, 1, 0.03, 450);
+  for (const id of Object.keys(mirrors)) {
+    positionFeed(feed, id, rig);
+    const m = mirrors[id];
+    const corner = m.centre.clone().addScaledVector(m.right, m.width / 2)
+      .addScaledVector(m.vertical, m.height / 2).applyMatrix4(rig.vehicle.matrixWorld).project(feed);
+    close(corner.x, -1); close(corner.y, 1); close(corner.z, -1);
+    assert.ok(new Vector3().setFromMatrixPosition(feed.matrixWorld).y > 11.8);
+  }
+  positionFeed(feed, "backup", rig);
+  assert.ok(new Vector3().setFromMatrixPosition(feed.matrixWorld).y > 11.8);
+});
 test("reverse guidelines use the same lens and curve with the steered rear bumper", () => {
   for (const d of [1.3, 2.3, 4.5]) {
     const straight = guidancePoint(d, 1, 0),

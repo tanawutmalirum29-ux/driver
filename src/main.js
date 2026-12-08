@@ -12,7 +12,7 @@ import { clamp, isCloseup, glanceDirections, observedDirection, viewTarget, ease
   surfaces, projectSurface, switches, viewNames, mirrorViews } from "./cabin-layout.js";
 import { CarAudio } from "./audio.js";
 import { Explorer } from "./exploration.js";
-import { cityMap, cityCanDrive, cityCanWalk, nearestRoad, districtAt, findCityRoute } from "./city-map.js";
+import { cityMap, cityCanDrive, cityCanWalk, cityGroundHeight, nearestRoad, districtAt, findCityRoute } from "./city-map.js";
 import { atmospheres, mapContent, cityLessonContent, drawMinimap } from "./city-ui.js";
 
 const touchLayout = matchMedia("(any-pointer: coarse), (max-width: 740px)");
@@ -78,17 +78,17 @@ const wheelPad = $("#steering-pad");
 const wheelRim = $("#steering-rim");
 const audio = new CarAudio();
 const explorer = new Explorer();
-let cityDistrict = cityMap.districts.find(d => d.id === saved.cityDistrict)?.id || "siam";
+let cityDistrict = cityMap.districts.find(d => d.id === saved.cityDistrict)?.id || "central-rama2";
 if (cityMap.districts.some(d => d.id === query.get("district"))) cityDistrict = query.get("district");
 let selectedDistrict = cityDistrict;
 let atmosphere = Object.hasOwn(atmospheres, saved.atmosphere) ? saved.atmosphere : "daylight";
 let destination = null, route = [], routeOrigin = null, resumeAfterMap = false;
 const walking = () => explorer.mode === "walking";
-const activeMap = () => mode === "city" ? "bangkok" : "training";
+const activeMap = () => mode === "city" ? cityMap.id : "training";
 const renderOptions = () => ({ walker: walking() ? explorer.observer : null });
 const currentPosition = () => walking() ? explorer.observer : car;
-function walkable(x, z, radius = .28) {
-  if (mode === "city") return cityCanWalk(x, z, radius);
+function walkable(x, z, radius = .28, currentY = 0) {
+  if (mode === "city") return cityCanWalk(x, z, radius, currentY);
   return x > -76 + radius && x < 40 - radius && z > -143 + radius && z < 103 - radius;
 }
 const n2 = (n) => String(n).padStart(2, "0");
@@ -185,7 +185,9 @@ function resetSession(newMode = mode, newIndex = index) {
       ? { ...cityMap.districts.find(d => d.id === cityDistrict), belt: true, engine: true }
       : { belt: true, engine: true },
     mode === "city" ? cityCanDrive : undefined,
+    mode === "city" ? cityGroundHeight : undefined,
   );
+  explorer.setGroundHeight(mode === "city" ? cityGroundHeight : undefined);
   explorer.reset(car);
   car.mapId = activeMap();
   route = []; routeOrigin = null;
@@ -483,7 +485,7 @@ function renderLesson() {
   if (mode === "city") {
     const district = cityMap.districts.find(d => d.id === cityDistrict) || cityMap.districts[0];
     $("#lesson-panel").innerHTML = cityLessonContent({ district, atmosphere, walking: walking(), destination });
-    $("#field-coach").innerHTML = '<div class="field-copy"><small>กรุงเทพฯ · ' + atmospheres[atmosphere].name + '</small><b>' + (walking() ? "เดินสำรวจ · กลับมาข้างประตูเพื่อขึ้นรถ" : destination ? "กำลังนำทางไป" + destination.name : "สำรวจเมืองตามเส้นทางที่คุณเลือก") + '</b></div><div class="field-actions">' +
+    $("#field-coach").innerHTML = '<div class="field-copy"><small>พระราม 2 · ' + atmospheres[atmosphere].name + '</small><b>' + (walking() ? "เดินสำรวจ · กลับมาข้างประตูเพื่อขึ้นรถ" : destination ? "กำลังนำทางไป" + destination.name : "สำรวจเมืองตามเส้นทางที่คุณเลือก") + '</b></div><div class="field-actions">' +
       (phase === "paused" ? actionButton("สำรวจต่อ", "start", "play") : actionButton(...freeTouchAction())) + tool("city-map", "pin", "แผนที่เมือง") + '</div>';
     $("#field-coach").classList.remove("coach-expanded");
     return;
@@ -751,10 +753,10 @@ function updateUI(force = false) {
   }
   const display = $("#dash-console");
   display.dataset.camera = car.gear === "R" ? "rear" : "map";
-  display.setAttribute("aria-label", car.gear === "R" ? "ดูกล้องถอยหลังที่จอกลาง" : mode === "city" ? "ดูแผนที่กรุงเทพฯ ที่จอกลาง" : "ดูแผนที่สนามที่จอกลาง");
+  display.setAttribute("aria-label", car.gear === "R" ? "ดูกล้องถอยหลังที่จอกลาง" : mode === "city" ? "ดูแผนที่พระราม 2 ที่จอกลาง" : "ดูแผนที่สนามที่จอกลาง");
   $("#system-status").textContent = ready ? statusText[phase] : "กำลังโหลด";
   if (ready && phase === "running" && walking()) $("#system-status").textContent = "กำลังเดินสำรวจ";
-  else if (ready && phase === "running" && mode === "city") $("#system-status").textContent = "ขับรถในกรุงเทพฯ";
+  else if (ready && phase === "running" && mode === "city") $("#system-status").textContent = "ขับรถในพระราม 2";
   $("#screen-pause").hidden = phase !== "running";
   $("#pause-veil").hidden = phase !== "paused";
   document.documentElement.classList.toggle("driving", phase === "running");
@@ -796,9 +798,9 @@ function updateExplorationUI() {
   const titleState = inCity ? "city" : "training";
   if (title.dataset.map !== titleState) {
     title.dataset.map = titleState;
-    title.querySelector(".eyebrow").innerHTML = "<b></b> " + (inCity ? "BANGKOK CITY / EXPLORE" : "TRAINING GROUND");
-    title.querySelector("h1").innerHTML = (inCity ? "กรุงเทพฯ ในมุมของคุณ" : "สนามฝึกขับรถ") + '<span class="title-dot">.</span>';
-    title.querySelector("p").textContent = inCity ? "ขับรถข้ามย่าน จอดรถ แล้วลงเดินสำรวจเมือง" : "ฝึกขับรถเก๋งเกียร์อัตโนมัติ ผ่านมุมมองคนขับเสมือนจริง";
+    title.querySelector(".eyebrow").innerHTML = "<b></b> " + (inCity ? "RAMA II / BANG KHUN THIAN" : "TRAINING GROUND");
+    title.querySelector("h1").innerHTML = (inCity ? "พระราม 2 ในมุมของคุณ" : "สนามฝึกขับรถ") + '<span class="title-dot">.</span>';
+    title.querySelector("p").textContent = inCity ? "ขับตามถนนพระราม 2 ข้ามสะพานบางขุนเทียน แล้วจอดเดินสำรวจ" : "ฝึกขับรถเก๋งเกียร์อัตโนมัติ ผ่านมุมมองคนขับเสมือนจริง";
   }
   $("#explore-action").hidden = mode === "lesson" || !ready;
   $("#explore-action span").textContent = onFoot ? "กลับขึ้นรถ" : "ลงรถเดิน";
@@ -809,19 +811,23 @@ function updateExplorationUI() {
   $("#city-map-mini").hidden = !inCity;
   $("#city-rain").hidden = !inCity || atmosphere !== "rain";
   if (!inCity) return;
-  const district = districtAt(position.x, position.z);
-  const road = nearestRoad(position.x, position.z);
-  $("#city-location").textContent = district?.name || "กรุงเทพมหานคร";
+  const district = districtAt(position.x, position.z, position.y || 0);
+  const road = nearestRoad(position.x, position.z, position.y || 0);
+  $("#city-location").textContent = district?.name || cityMap.name;
   $("#city-street").textContent = (road?.name || "สำรวจเมือง") + " · " + atmospheres[atmosphere].time;
-  if (destination && (!routeOrigin || Math.hypot(routeOrigin.x - position.x, routeOrigin.z - position.z) > 28)) {
+  if (destination && (!routeOrigin || Math.hypot(routeOrigin.x - position.x, routeOrigin.z - position.z, (routeOrigin.y || 0) - (position.y || 0)) > 28)) {
     route = findCityRoute(position, destination.id);
-    routeOrigin = { x: position.x, z: position.z };
+    routeOrigin = { x: position.x, y: position.y || 0, z: position.z };
   }
   drawMinimap($("#city-minimap"), position, car, route, onFoot);
   const distance = $("#city-distance");
   if (distance && destination) {
-    const metres = Math.hypot(destination.x - position.x, destination.z - position.z);
-    distance.textContent = metres < 22 ? "ถึงย่านจุดหมายแล้ว · จอดรถแล้วลงเดินสำรวจได้" : "ตามเส้นสีเขียวบนแผนที่ · ระยะตรง " + (metres >= 1000 ? (metres / 1000).toFixed(1) + " กม." : Math.round(metres) + " ม.");
+    const direct = Math.hypot(destination.x - position.x, destination.z - position.z);
+    const arrived = direct < 18 && Math.abs((destination.y || 0) - (position.y || 0)) < 1;
+    const metres = route.slice(1).reduce((sum, p, i) => sum + Math.hypot(p.x-route[i].x, p.z-route[i].z, (p.y || 0)-(route[i].y || 0)), 0);
+    distance.textContent = arrived ? "ถึงจุดหมายแล้ว · จอดรถแล้วลงเดินสำรวจได้" : route.length
+      ? "ตามเส้นสีเขียว · ระยะตามถนน " + (metres >= 1000 ? (metres / 1000).toFixed(1) + " กม." : Math.round(metres) + " ม.")
+      : "ไม่มีทางเชื่อมตามทิศจราจรในกรอบแมพ · เลือกจุดเริ่มใหม่จากแผนที่";
   }
 }
 
@@ -1297,7 +1303,7 @@ function activateButton(el) {
     closeModal();
     if (mode !== "city") { resetSession("city"); begin(); }
     destination = goal; routeOrigin = null;
-    updateUI(true); message("นำทางไป" + goal.name + " · ตามเส้นสีเขียวบนแผนที่");
+    updateUI(true); message(route.length ? "นำทางไป" + goal.name + " · ตามเส้นสีเขียวบนแผนที่" : "ไม่มีทางเชื่อมไปจุดนี้ตามทิศจราจรในกรอบแมพ เลือกเริ่มขับจากจุดหมายได้ในแผนที่");
     return;
   }
   if (el.dataset.act) {
@@ -1695,11 +1701,13 @@ function updateDiagnostics() {
     headZoom: head.zoom,
     carYaw: car.yaw,
     carX: car.x,
+    carY: car.y || 0,
+    carPitch: car.pitch || 0,
     carZ: car.z,
     steer: car.steer,
     frameMs: ms,
     fps,
-    walkerX: explorer.x, walkerZ: explorer.z, walkerYaw: explorer.yaw, walkerPitch: explorer.pitch,
+    walkerX: explorer.x, walkerY: explorer.y || 0, walkerZ: explorer.z, walkerYaw: explorer.yaw, walkerPitch: explorer.pitch,
   }))
     viewport.dataset[name] = value.toFixed(5);
 }
@@ -1769,11 +1777,13 @@ function animate(ms) {
   const pedestrian = mode === "lesson" ? training.pedestrian : null;
   const pose = [
     view,
-    explorer.mode, walking() && explorer.x.toFixed(3), walking() && explorer.z.toFixed(3), walking() && explorer.yaw.toFixed(4), walking() && explorer.pitch.toFixed(4),
+    explorer.mode, walking() && explorer.x.toFixed(3), walking() && (explorer.y || 0).toFixed(3), walking() && explorer.z.toFixed(3), walking() && explorer.yaw.toFixed(4), walking() && explorer.pitch.toFixed(4),
     head.yaw.toFixed(4), head.pitch.toFixed(4), head.x.toFixed(4), head.y.toFixed(4), head.z.toFixed(4), head.zoom.toFixed(4), car.gear,
     (car.signal || car.hazards) && flashOn(time),
     traffic?.x.toFixed(2), traffic?.z.toFixed(2), pedestrian?.x.toFixed(2),
     car.x.toFixed(3),
+    (car.y || 0).toFixed(3),
+    (car.pitch || 0).toFixed(4),
     car.z.toFixed(3),
     car.yaw.toFixed(5),
   ].join("|");
@@ -1875,7 +1885,7 @@ async function compareRenderers(current) {
 }
 async function init() {
   buildHotspots();
-  resetSession(query.get("map") === "bangkok" ? "city" : mode);
+  resetSession(["rama2", "bangkok"].includes(query.get("map")) ? "city" : mode);
   const manager = new LoadingManager();
   const loaded = new Promise((resolve) => {
     manager.onLoad = resolve;

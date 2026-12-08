@@ -1,10 +1,10 @@
-// Street-level Canvas renderer for the same Bangkok geography as the GPU scene.
+// Canvas fallback for the same Rama II network, including sloped decks and underpasses.
 // Static objects are indexed once; each frame only visits nearby city blocks.
 const palettes = {
-  daylight: { sky: '#82b8cf', horizon: '#d8dcd0', ground: '#aaa99c', road: '#666c6b', pavement: '#c9c3b1', river: '#668e8c', park: '#78906a', light: 1, fog: [207, 215, 205], range: 1150 },
-  sunset: { sky: '#716c99', horizon: '#f2bb88', ground: '#a38e7b', road: '#665d62', pavement: '#c4a18a', river: '#777f8e', park: '#72795d', light: 0.86, fog: [208, 158, 130], range: 1050 },
-  night: { sky: '#101c32', horizon: '#34465e', ground: '#333c42', road: '#303a43', pavement: '#596269', river: '#243e50', park: '#2c4840', light: 0.43, fog: [40, 56, 76], range: 760 },
-  rain: { sky: '#6f858f', horizon: '#b4c1bf', ground: '#777e7a', road: '#4b5d66', pavement: '#a2aaa7', river: '#587c84', park: '#527263', light: 0.75, fog: [157, 176, 180], range: 660 },
+  daylight: { sky: '#82b8cf', horizon: '#d8dcd0', ground: '#aaa99c', road: '#666c6b', pavement: '#c9c3b1', river: '#668e8c', park: '#78906a', light: 1, fog: [207, 215, 205], range: 760 },
+  sunset: { sky: '#716c99', horizon: '#f2bb88', ground: '#a38e7b', road: '#665d62', pavement: '#c4a18a', river: '#777f8e', park: '#72795d', light: 0.86, fog: [208, 158, 130], range: 720 },
+  night: { sky: '#101c32', horizon: '#34465e', ground: '#333c42', road: '#303a43', pavement: '#596269', river: '#243e50', park: '#2c4840', light: 0.43, fog: [40, 56, 76], range: 560 },
+  rain: { sky: '#6f858f', horizon: '#b4c1bf', ground: '#777e7a', road: '#4b5d66', pavement: '#a2aaa7', river: '#587c84', park: '#527263', light: 0.75, fog: [157, 176, 180], range: 520 },
 };
 const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
 const rgbCache = new Map();
@@ -33,7 +33,17 @@ export function createCanvasCity(map) {
       }
   };
   for (const b of map.buildings) add({ ...b, type: 'building', radius: Math.hypot(b.w, b.d) / 2 });
-  for (const landmark of map.landmarks) add({ ...landmark, type: 'landmark', radius: 35 });
+  // Markers label existing buildings; they must not create extra solid towers.
+  for (const landmark of map.landmarks) if (landmark.name)
+    add({ ...landmark, type: 'sign', y: landmark.y || 0, h: 4.5, radius: 4 });
+  for (const o of map.transportObstacles || []) {
+    if (o.type !== 'pier' && !(o.type === 'barrier' && o.name.startsWith('main_') && o.maxY < 1.5)) continue;
+    const ax=o.a[0], az=o.a[1], bx=o.b[0], bz=o.b[1];
+    add({ type:'structure', x:(ax+bx)/2, z:(az+bz)/2,
+      w:Math.max(o.width,Math.hypot(bx-ax,bz-az)), d:o.width,
+      rotation:-Math.atan2(bz-az,bx-ax), bottom:o.minY, top:o.maxY,
+      radius:Math.hypot(bx-ax,bz-az)/2+o.width, kind:o.type, name:o.name });
+  }
   for (const park of map.parks) {
     // Trees follow the park's actual perimeter, leaving the interior walkable.
     const step = 26;
@@ -48,7 +58,7 @@ export function createCanvasCity(map) {
       const a = road.points[i - 1], b = road.points[i];
       const length = Math.hypot(b.x - a.x, b.z - a.z);
       if (!length) continue;
-      const count = Math.max(1, Math.ceil(length / 75));
+      const count = Math.max(1, Math.ceil(length / (road.level > 0 ? 14 : 60)));
       const dx = (b.x - a.x) / length, dz = (b.z - a.z) / length;
       for (let n = 0; n < count; n++) {
         const start = n / count, end = (n + 1) / count;
@@ -57,19 +67,22 @@ export function createCanvasCity(map) {
           ax: a.x + (b.x - a.x) * start, az: a.z + (b.z - a.z) * start,
           bx: a.x + (b.x - a.x) * end, bz: a.z + (b.z - a.z) * end,
           dx, dz, nx: -dz, nz: dx, length: length / count, width: road.width,
-          bridge: road.bridge, rail: road.rail, name: road.name, radius: length / count / 2 + road.width + 8 };
+          bridge: road.level > 0, level: road.level || 0, kind: road.kind,
+          direction: road.direction, lanes: road.lanes || 2, deckThickness: road.deckThickness || (road.kind === 'expressway' ? 1.3 : 1.4),
+          y0:(a.y || 0)+((b.y || 0)-(a.y || 0))*start, y1:(a.y || 0)+((b.y || 0)-(a.y || 0))*end,
+          name: road.name, radius: length / count / 2 + road.width + 8 };
         strips.push(strip); add(strip);
       }
       if (i === 1 || length > 200) {
         const offset = road.width / 2 + 2;
         const sign = { type: 'sign', x: a.x + dx * Math.min(28, length * 0.4) - dz * offset,
           z: a.z + dz * Math.min(28, length * 0.4) + dx * offset,
-          name: road.name, radius: 3, h: 3.3 };
+          name: road.name, y:(a.y || 0)+((b.y || 0)-(a.y || 0))*Math.min(28/length,.4), radius: 3, h: 3.3 };
         if (++signCount <= 3) { add(sign); markers.push(sign); }
       }
       if (road.width >= 18) for (let d = 15; d < length; d += 72) {
         for (const side of [-1, 1]) add({ type: 'lamp', x: a.x + dx * d - dz * (road.width / 2 + 1.8) * side,
-          z: a.z + dz * d + dx * (road.width / 2 + 1.8) * side, h: 7.5, radius: 2 });
+          z: a.z + dz * d + dx * (road.width / 2 + 1.8) * side, y:(a.y || 0)+((b.y || 0)-(a.y || 0))*d/length, h: 7.5, radius: 2 });
       }
     }
   }
@@ -129,37 +142,58 @@ export function createCanvasCity(map) {
       if (sun) { ctx.fillStyle = '#ffe0a0'; ctx.beginPath(); ctx.arc(sun[0],sun[1],Math.max(3,fy*24/sun[2]),0,Math.PI*2); ctx.fill(); }
     }
     rectangle(eyeX, eyeZ, range * 3, range * 3, -0.04, palette.ground);
-    for (const park of map.parks)
-      if (Math.hypot(park.x - eyeX, park.z - eyeZ) < range + Math.hypot(park.w, park.d) / 2)
-        rectangle(park.x, park.z, park.w, park.d, 0, palette.park);
-    for (let i = 1; i < map.river.length; i++) {
-      const a = map.river[i-1], b = map.river[i], length = Math.hypot(b.x-a.x,b.z-a.z);
-      if (!length) continue;
-      const s = { ax:a.x,az:a.z,dx:(b.x-a.x)/length,dz:(b.z-a.z)/length,nx:-(b.z-a.z)/length,nz:(b.x-a.x)/length,length };
-      ribbon(s,map.riverWidth/2+5,'#a29f8c',0.002);
-      ribbon(s,map.riverWidth/2,palette.river,0.004);
+    for (const area of map.areas || []) {
+      if (!['park','water','field'].includes(area.kind)) continue;
+      polygon(area.points.map(p => [p.x ?? p[0],0,p.z ?? p[1]]),
+        area.kind==='water'?palette.river:area.kind==='park'?palette.park:palette.ground);
     }
-    const items = nearby(eyeX, eyeZ, range).filter(o => transform([o.x,0,o.z])[2] > -o.radius);
-    const roads = items.filter(o => o.type === 'road');
-    for (const s of roads) ribbon(s,s.width/2+3,palette.pavement,0.01);
-    for (const s of roads) ribbon(s,s.width/2,palette.road,0.025);
-    for (const s of roads) {
-      const distance = Math.hypot(s.x-eyeX,s.z-eyeZ);
-      if (distance > 360) continue;
-      if (s.width >= 15) {
-        ribbon(s,0.08,colorAt('#e6c47f',1,distance,palette),0.04,-0.14);
-        ribbon(s,0.08,colorAt('#e6c47f',1,distance,palette),0.04,0.14);
-        if (s.width >= 22) for (let d = 1; d < s.length; d += 10)
-          for (const side of [-1,1]) ribbon(s,0.09,colorAt('#ede7ce',1,distance,palette),0.04,side*s.width/4,d,Math.min(4,s.length-d));
-      }
-      for (const side of [-1,1]) ribbon(s,0.10,colorAt('#dedccf',1,distance,palette),0.045,side*(s.width/2-0.25));
-      if (s.bridge) for (const side of [-1,1]) {
-        const n = s.width/2 + 2;
-        polygon([[s.ax+s.nx*n*side,0,s.az+s.nz*n*side],[s.bx+s.nx*n*side,0,s.bz+s.nz*n*side],
-          [s.bx+s.nx*n*side,1.0,s.bz+s.nz*n*side],[s.ax+s.nx*n*side,1.0,s.az+s.nz*n*side]],colorAt('#b7b2a6',0.95,distance,palette));
-      }
-    }
+    const items = nearby(eyeX, eyeZ, range).filter(o => transform([o.x,o.y || (o.y0+o.y1)/2 || 0,o.z])[2] > -o.radius);
+    const roads = items.filter(o => o.type === 'road'), groundRoads = roads.filter(o => !o.level);
+    for (const s of groundRoads) ribbon(s,s.width/2+1.4,palette.pavement,0.01);
+    for (const s of groundRoads) ribbon(s,s.width/2,palette.road,0.025);
     const faces = [], props = [];
+    const face = (points,color,light=1) => faces.push({points,color,light,
+      depth:points.reduce((sum,p)=>sum+transform(p)[2],0)/points.length});
+    function roadPolygon(s,half,offset=0,start=0,length=s.length,lift=.025) {
+      const ax=s.ax+s.dx*start+s.nx*offset,az=s.az+s.dz*start+s.nz*offset;
+      const bx=ax+s.dx*length,bz=az+s.dz*length;
+      const ay=s.y0+(s.y1-s.y0)*start/s.length+lift,by=s.y0+(s.y1-s.y0)*(start+length)/s.length+lift;
+      return [[ax+s.nx*half,ay,az+s.nz*half],[bx+s.nx*half,by,bz+s.nz*half],
+        [bx-s.nx*half,by,bz-s.nz*half],[ax-s.nx*half,ay,az-s.nz*half]];
+    }
+    function roadPaint(s,half,color,offset=0,start=0,length=s.length) {
+      const points=roadPolygon(s,half,offset,start,length,.04);
+      if(s.level) { if(s.topVisible) face(points,color); } else polygon(points,colorAt(color,1,Math.hypot(s.x-eyeX,s.z-eyeZ),palette));
+    }
+    for(const s of roads) {
+      if(s.level) {
+        s.topVisible=eyeY>s.y0+((eyeX-s.ax)*s.dx+(eyeZ-s.az)*s.dz)*(s.y1-s.y0)/s.length;
+        const top=roadPolygon(s,s.width/2,0,0,s.length,.02);
+        const underside=top.map(p=>[p[0],Math.max(.005,p[1]-s.deckThickness),p[2]]);
+        if(s.topVisible) face(top,'#465457');
+        else face(underside,s.kind==='expressway'?'#a9b2a9':'#717e78',.77);
+        for(const side of [-1,1]) {
+          const indices=side===1?[0,1]:[3,2];
+          face([top[indices[0]],top[indices[1]],underside[indices[1]],underside[indices[0]]],'#929e95',.83);
+        }
+        for(const offset of [-s.width/2+.25,s.width/2-.25,...(s.direction==='both'&&s.lanes>=4?[0]:[])]) {
+          const r=roadPolygon(s,.24,offset,0,s.length,1.0),bottom=r.map((p,i)=>[p[0],p[1]-1,p[2]]);
+          face(r,'#b7bdb0');
+          face([bottom[0],bottom[1],r[1],r[0]],'#a2ada1',.85);
+          face([bottom[3],bottom[2],r[2],r[3]],'#a2ada1',.8);
+        }
+      }
+      const distance=Math.hypot(s.x-eyeX,s.z-eyeZ);
+      if(distance>360) continue;
+      const both=s.direction==='both'||!s.direction;
+      if(both&&s.width>=7) roadPaint(s,.07,'#e1c57d');
+      for(let lane=1;lane<s.lanes;lane++) {
+        const offset=-s.width/2+s.width*lane/s.lanes;
+        if(both&&Math.abs(offset)<.1) continue;
+        for(let d=1;d<s.length;d+=10) roadPaint(s,.08,'#deded2',offset,d,Math.min(4,s.length-d));
+      }
+      for(const side of [-1,1]) roadPaint(s,.10,'#dedccf',side*(s.width/2-.25));
+    }
     function box(o, x, z, w, d, bottom, top, color, windows = true, rotation = o.rotation || 0) {
       const cs = Math.cos(rotation), sn = Math.sin(rotation);
       const point = (a,y,b) => [x+a*cs+b*sn,y,z-a*sn+b*cs];
@@ -175,37 +209,43 @@ export function createCanvasCity(map) {
         const C=[B[0],top,B[2]],D=[A[0],top,A[2]], points=[A,B,C,D];
         const depth = points.reduce((n,p)=>n+transform(p)[2],0)/4;
         faces.push({ points, depth, color, light, windows: windows && Math.abs(top-bottom)>5,
-          near: Math.hypot(x-eyeX,z-eyeZ)<270, kind:o.kind, seed:Math.round(x+z) });
+          near: Math.hypot(x-eyeX,z-eyeZ)<210, kind:o.kind, seed:Math.round(x+z) });
       }
       if (eyeY > top) faces.push({points:corners.map(([a,b])=>point(a,top,b)),depth:transform([x,top,z])[2],color,light:1.13});
     }
-    for (const rail of roads.filter(r => r.rail)) {
-      const rotation = Math.atan2(-rail.dz, rail.dx);
-      box({ rotation },rail.x,rail.z,rail.length + 0.05,5.6,8.4,9.2,'#b4b2a4',false);
-      for (const side of [-1,1]) box({ rotation },rail.x+rail.nx*side*2.55,
-        rail.z+rail.nz*side*2.55,rail.length+0.05,0.25,9.2,9.75,'#999f9d',false);
-      // Median columns and the deck share the same compact graphic vocabulary.
-      box({ rotation },rail.x,rail.z,1.1,1.4,0,8.4,'#a4a697',false);
-    }
     for (const o of items) {
-      if (o.type === 'building') {
-        box(o,o.x,o.z,o.w,o.d,0,o.h,o.color || '#c4b6a4');
-        if (o.h > 18) box(o,o.x,o.z,o.w*0.40,o.d*0.46,o.h,o.h+2.8,'#b4b7b2',false);
-      } else if (o.type === 'landmark') {
-        const h=o.h || 25, temple=/temple|palace|pagoda|wat|arun/i.test(o.kind+' '+o.id);
-        if (temple) {
-          box(o,o.x,o.z,24,20,0,7,'#e8d4a3',false);
-          box(o,o.x,o.z,18,15,7,10,'#b46248',false);
-          const base=[[o.x-9,10,o.z-7],[o.x+9,10,o.z-7],[o.x+9,10,o.z+7],[o.x-9,10,o.z+7]];
-          for(let i=0;i<4;i++) faces.push({points:[base[i],base[(i+1)%4],[o.x,h,o.z]],depth:transform([o.x,h/2,o.z])[2],color:'#e0b25e',light:i%2?0.8:1.05});
-        } else if (/monument/i.test(o.kind+' '+o.id)) {
-          box(o,o.x,o.z,12,12,0,3,'#c9c3b6',false);
-          box(o,o.x,o.z,3,3,3,h,'#e0d9c6',false);
-        } else {
-          box(o,o.x,o.z,28,26,0,h*0.8,'#688c99');
-          box(o,o.x,o.z,18,20,h*0.8,h,'#91a5ac');
+      if (o.type === 'structure') {
+        box(o,o.x,o.z,o.w,o.d,o.bottom,o.top,o.kind==='pier'?'#aeb9ad':'#babbae',false);
+        if(o.kind==='pier'&&o.name==='expressway') {
+          const route=roads.filter(r=>r.kind==='expressway').reduce((best,r)=>!best||Math.hypot(r.x-o.x,r.z-o.z)<Math.hypot(best.x-o.x,best.z-o.z)?r:best,null);
+          if(route) {
+            const nx=route.nx,nz=route.nz;
+            for(const side of [-1,1]) for(const faceSide of [-1,1]) {
+              const dx=route.dx*.85*faceSide,dz=route.dz*.85*faceSide;
+              face([[o.x+dx,o.top-.9,o.z+dz],[o.x+nx*8.6*side+dx,o.top+4.9,o.z+nz*8.6*side+dz],
+                [o.x+nx*8.6*side+dx,o.top+6.1,o.z+nz*8.6*side+dz],[o.x+dx,o.top+.3,o.z+dz]],'#b6bdb1',faceSide>0?1:.83);
+            }
+            box({rotation:-Math.atan2(nz,nx)},o.x,o.z,route.width*.86,2.4,o.top+4.9,o.top+6.1,'#b6bdb1',false);
+          }
         }
-      } else if (o.type !== 'road') props.push({...o,depth:transform([o.x,o.h/2,o.z])[2]});
+      } else if (o.type === 'building') {
+        const central=o.name?.includes('เซ็นทรัล พระราม');
+        box(o,o.x,o.z,o.w,o.d,0,o.h,central?'#598b8b':o.color || '#c4b6a4',!central);
+        if(central) {
+          box(o,o.x,o.z,o.w+4,o.d+4,o.h,o.h+1,'#d8ded3',false);
+          // A simple teal screen and planted podium preserve the landmark's
+          // identity in the lightweight renderer; GPU mode has the full facade.
+          const cs=Math.cos(o.rotation||0),sn=Math.sin(o.rotation||0);
+          for(let offset=-o.w*.47;offset<o.w*.48;offset+=5) {
+            const x=o.x+offset*cs+(o.d/2+.4)*sn,z=o.z-offset*sn+(o.d/2+.4)*cs;
+            box(o,x,z,.7,1.1,5,o.h-1,'#83b4ad',false);
+          }
+          props.push({type:'sign',x:o.x,y:o.h*.72,z:o.z+o.d/2+1,name:'CENTRAL RAMA 2',h:1,radius:10,
+            depth:transform([o.x,o.h*.72,o.z+o.d/2+1])[2],central:true});
+        } else if (o.h > 18 && !['mall','warehouse','bigc','homepro'].includes(o.kind)) {
+          box(o,o.x,o.z,o.w*0.40,o.d*0.46,o.h,o.h+1.4,'#b4b7b2',false);
+        }
+      } else if (o.type !== 'road') props.push({...o,depth:transform([o.x,(o.y||0)+o.h/2,o.z])[2]});
     }
     // Own vehicle participates in the same ordering as the city walls.
     if(car) appendSedanFaces(faces,car,transform,eyeX,eyeZ,palette);
@@ -214,8 +254,8 @@ export function createCanvasCity(map) {
       if(item.face) {
         const f=item.face; polygon(f.points,colorAt(f.color,f.light,f.depth,palette));
         if(!f.windows || !f.near || f.depth<camera.near) continue;
-        const [a,b,c,d]=f.points, span=Math.hypot(b[0]-a[0],b[2]-a[2]), floors=Math.min(14,Math.floor((d[1]-a[1])/3.7));
-        const cols=Math.max(1,Math.min(7,Math.floor(span/3.9)));
+        const [a,b,c,d]=f.points, span=Math.hypot(b[0]-a[0],b[2]-a[2]), floors=Math.min(10,Math.floor((d[1]-a[1])/3.7));
+        const cols=Math.max(1,Math.min(6,Math.floor(span/3.9)));
         for(let row=0;row<floors;row++) for(let col=0;col<cols;col++) {
           const u0=(col+0.19)/cols,u1=(col+0.78)/cols,v0=(row+0.24)/floors,v1=(row+0.71)/floors;
           const A=lerp(a,b,u0),B=lerp(a,b,u1),C=lerp(d,c,u1),D=lerp(d,c,u0);
@@ -224,7 +264,7 @@ export function createCanvasCity(map) {
             lit ? '#c6b687' : colorAt('#577783',0.94,f.depth,palette));
         }
       } else {
-        const o=item.prop, q=screen([o.x,0,o.z]); if(!q||q[2]<0.3) continue;
+        const o=item.prop, q=screen([o.x,o.y || 0,o.z]); if(!q||q[2]<0.3) continue;
         const s=fy/q[2],x=q[0],y=q[1]; if(x < -s*10 || x>width+s*10) continue;
         if(o.type==='tree') {
           ctx.fillStyle=colorAt('#70634e',1,q[2],palette);ctx.fillRect(x-0.18*s,y-o.h*s,0.36*s,o.h*s);
@@ -237,8 +277,8 @@ export function createCanvasCity(map) {
           if(atmosphere==='night'&&q[2]<180){const glow=ctx.createRadialGradient(x+s,y-o.h*s,0,x+s,y-o.h*s,2*s);glow.addColorStop(0,'#ffdc8e55');glow.addColorStop(1,'#ffdc8e00');ctx.fillStyle=glow;ctx.fillRect(x-s,y-(o.h+2)*s,4*s,4*s);}
         } else if(o.type==='sign' && q[2]<150) {
           const signY=y-o.h*s;ctx.fillStyle=colorAt('#8d9996',1,q[2],palette);ctx.fillRect(x-0.06*s,signY,0.12*s,o.h*s);
-          const sw=Math.min(130,Math.max(3,4.5*s)),sh=Math.max(1,1.0*s);
-          ctx.fillStyle='#246c5b';ctx.fillRect(x-sw/2,signY,sw,sh);
+          const sw=Math.min(o.central?260:130,Math.max(3,(o.central?32:4.5)*s)),sh=Math.max(1,(o.central?3:1)*s);
+          ctx.fillStyle=o.central?'#426e71':'#246c5b';ctx.fillRect(x-sw/2,signY,sw,sh);
           if(sh>6){ctx.fillStyle='#f1eddb';ctx.font=`${Math.min(13,sh*0.62)}px sans-serif`;ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(o.name,x,signY+sh/2,sw-4);}
         }
       }
@@ -254,7 +294,11 @@ export function createCanvasCity(map) {
 
 function appendSedanFaces(faces,car,transform,eyeX,eyeZ) {
   const cs=Math.cos(car.yaw),sn=Math.sin(car.yaw);
-  const world=([x,y,z])=>[car.x+x*cs-z*sn,y,car.z+x*sn+z*cs];
+  const cp=Math.cos(car.pitch||0),sp=Math.sin(car.pitch||0);
+  const world=([x,y,z])=>{
+    const py=y*cp-z*sp,pz=y*sp+z*cp;
+    return[car.x+x*cs-pz*sn,(car.y||0)+py,car.z+x*sn+pz*cs];
+  };
   const localX=(eyeX-car.x)*cs+(eyeZ-car.z)*sn,localZ=-(eyeX-car.x)*sn+(eyeZ-car.z)*cs;
   const add=(points,color,light=1)=>{const q=points.map(world);faces.push({points:q,color,light,depth:q.reduce((n,p)=>n+transform(p)[2],0)/q.length});};
   for(const side of [-1,1]) if(side*localX>0.8){

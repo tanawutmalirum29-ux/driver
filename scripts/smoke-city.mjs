@@ -41,8 +41,8 @@ async function state(page) {
     const d = el.dataset;
     return {
       map: d.map, mode: d.playerMode, renderer: d.renderer, atmosphere: d.atmosphere,
-      car: { x: +d.carX, z: +d.carZ, yaw: +d.carYaw },
-      walker: { x: +d.walkerX, z: +d.walkerZ, yaw: +d.walkerYaw, pitch: +d.walkerPitch },
+      car: { x: +d.carX, y: +d.carY, z: +d.carZ, yaw: +d.carYaw },
+      walker: { x: +d.walkerX, y: +d.walkerY, z: +d.walkerZ, yaw: +d.walkerYaw, pitch: +d.walkerPitch },
     };
   });
 }
@@ -103,11 +103,58 @@ async function startDistrict(page, district, touch = false) {
   const start = page.locator(`[data-start-district="${district.id}"]`);
   if (touch) await start.tap(); else await start.click();
   await playerMode(page, "driving");
-  await page.waitForFunction(({ x, z }) => {
+  await page.waitForFunction(({ x, y, z, map }) => {
     const d = document.querySelector("#viewport").dataset;
-    return d.map === "bangkok" && Math.hypot(+d.carX - x, +d.carZ - z) < 0.1;
-  }, district);
+    return d.map === map && Math.hypot(+d.carX - x, +d.carZ - z) < 0.1 &&
+      Math.abs(+d.carY - y) < 0.25;
+  }, { ...district, y: district.y ?? 0, map: cityMap.id });
   await page.locator(".city-dialog").waitFor({ state: "hidden" });
+}
+
+async function inspectRama2Map(page, name) {
+  assert.equal(cityMap.id, "rama2", "The playable city must use the imported Rama II map");
+  await openMap(page);
+  assert.equal(await page.locator("#dialog [data-select-district]").count(), cityMap.districts.length);
+  assert.equal(await page.locator("#dialog .district-pin").count(), cityMap.districts.length,
+    "Every start point needs a visible map marker");
+  for (const district of cityMap.districts) {
+    assert.equal(await page.locator(`[data-select-district="${district.id}"]`).count(), 1,
+      "Missing Rama II destination " + district.id);
+  }
+  const mapText = await page.locator("#dialog").textContent();
+  assert.match(mapText, /พระราม\s*2/);
+  assert.match(mapText, /บางขุนเทียน/);
+  assert.doesNotMatch(mapText, /เจ้าพระยา|รัตนโกสินทร์|สุขุมวิท–อโศก/,
+    "The replaced map must not retain central-Bangkok destination labels");
+  if (evidence) await captureRegion(page, "#dialog", name + "-rama2-map");
+  await page.locator("#dialog [data-act=close]").click();
+  await page.locator("#dialog").waitFor({ state: "hidden" });
+}
+
+async function driveElevatedStart(page, label) {
+  const start = (await state(page)).car;
+  assert.ok(start.y > 5, label + " must start above the ground road");
+  // Fresh district sessions already have their engine running and belt on.
+  await page.keyboard.down("s");
+  await page.keyboard.press("4");
+  await page.keyboard.press("h");
+  await page.keyboard.up("s");
+  await page.keyboard.down("w");
+  try {
+    await page.waitForFunction(start => {
+      const d = document.querySelector("#viewport").dataset;
+      return Math.hypot(+d.carX - start.x, +d.carZ - start.z) > 2;
+    }, start);
+  } finally { await page.keyboard.up("w"); }
+  await page.keyboard.down("s");
+  await page.waitForFunction(() => Number(document.querySelector("#speed").textContent) === 0);
+  await page.keyboard.press("1");
+  await page.keyboard.press("h");
+  await page.keyboard.up("s");
+  const stopped = (await state(page)).car;
+  assert.ok(gap(stopped, start) > 2, label + " car must move through its driveable surface");
+  assert.ok(stopped.y > 5 && Math.abs(stopped.y - start.y) < 1,
+    label + " must drive along its deck without snapping to the road underneath");
 }
 
 async function walkingJourney(page, name) {
@@ -117,19 +164,22 @@ async function walkingJourney(page, name) {
   await playerMode(page, "walking");
   const start = (await state(page)).walker;
   assert.ok(Object.values(start).every(Number.isFinite), "Walking diagnostic coordinates are required");
+  assert.ok(Math.abs(start.y - car.y) < 0.6, "Leaving the car must retain the same road elevation");
   const initial = await sampleScene(page, name + "-outside-car");
   assertRendered(initial, "Walking view");
-  await page.keyboard.down("s");
+  // exit() faces the parked car. Strafe along the street: backing away can
+  // correctly stop at a shop wall on the pack's narrow local roads.
+  await page.keyboard.down("d");
   try { await waitDistance(page, start, 2.9); }
-  finally { await page.keyboard.up("s"); }
+  finally { await page.keyboard.up("d"); }
   assert.deepEqual((await state(page)).car, car, "Walking keys must never drive the parked vehicle");
   const moved = await sampleScene(page, name + "-walking");
   assert.ok(difference(initial, moved) > 1.5, "Walking must change the rendered world position");
   await page.keyboard.press("f");
   assert.equal((await state(page)).mode, "walking", "Cannot enter a car from too far away");
-  await page.keyboard.down("w");
+  await page.keyboard.down("a");
   try { await waitDistance(page, start, 0.6, "toward"); }
-  finally { await page.keyboard.up("w"); }
+  finally { await page.keyboard.up("a"); }
   await page.keyboard.press("f");
   await playerMode(page, "driving");
   assert.deepEqual((await state(page)).car, car, "Re-entry keeps the same parked vehicle pose");
@@ -141,6 +191,10 @@ async function walkingJourney(page, name) {
   await page.keyboard.down("w");
   try {
     await page.waitForFunction(() => Number(document.querySelector("#speed").textContent) > 2);
+    await page.waitForFunction(start => {
+      const d = document.querySelector("#viewport").dataset;
+      return Math.hypot(+d.carX - start.x, +d.carZ - start.z) > 1;
+    }, car);
     await page.keyboard.press("f");
     assert.equal((await state(page)).mode, "driving", "Exiting a moving car must be rejected");
   } finally { await page.keyboard.up("w"); }
@@ -153,22 +207,36 @@ async function walkingJourney(page, name) {
 
 async function inspectMapAndAtmosphere(page, name) {
   assert.ok(cityMap.districts.length >= 4, "The city needs several real destinations");
-  // Visit geographical extremes, which catches a renderer or collider still
-  // constrained to the tiny original training course.
+  // Visit the local road and frontage-road starts, plus the physical flyover.
+  // The expressway is a separate upper network; it is not a local crossing.
+  const local = cityMap.districts.filter(d => d.kind !== "main" && !d.isolated);
   const starts = [...new Map([
-    cityMap.districts.reduce((a, b) => a.x < b.x ? a : b),
-    cityMap.districts.reduce((a, b) => a.x > b.x ? a : b),
-    cityMap.districts.reduce((a, b) => a.z < b.z ? a : b),
+    local.reduce((a, b) => a.x < b.x ? a : b),
+    local.reduce((a, b) => a.x > b.x ? a : b),
+    local.find(d => d.id === "bangkhunthian"),
+    local.find(d => d.id === "flyover"),
+    local.find(d => d.id === "central-rama2"),
   ].map(d => [d.id, d])).values()];
   for (const district of starts) {
     console.log(name + ": checking district " + district.id);
     await startDistrict(page, district);
     assertRendered(await sampleScene(page, name + "-" + district.id), district.name);
+    if (district.id === "flyover") await driveElevatedStart(page, "Bang Khun Thian flyover");
     await page.locator("#explore-action").click();
     await playerMode(page, "walking");
+    const outside = await state(page);
+    assert.ok(Math.abs(outside.walker.y - outside.car.y) < 0.6,
+      district.id + ": exiting on an elevated road must not drop the pedestrian below its deck");
     await page.locator("#explore-action").click();
     await playerMode(page, "driving");
   }
+  const upper = cityMap.districts.find(d => d.id === "expressway");
+  assert.ok(upper && upper.y > 15, "The map needs a separate upper expressway start");
+  await startDistrict(page, upper);
+  assert.ok((await state(page)).car.y > 15, "Expressway start must stay above the surface road");
+  await driveElevatedStart(page, "Upper EXAT expressway");
+  assertRendered(await sampleScene(page, name + "-expressway"), "Upper expressway");
+  await startDistrict(page, local.find(d => d.id === "central-rama2"));
   const parked = (await state(page)).car;
   let daylight;
   for (const atmosphere of ["daylight", "sunset", "night", "rain"]) {
@@ -186,7 +254,7 @@ async function inspectMapAndAtmosphere(page, name) {
   }
   await page.keyboard.press("f");
   await playerMode(page, "walking");
-  const another = cityMap.districts.find(d => gap(d, parked) > 20);
+  const another = local.find(d => gap(d, parked) > 20);
   assert.ok(another);
   await startDistrict(page, another);
   assert.equal((await state(page)).mode, "driving", "Travel to a district resets walking mode safely");
@@ -284,7 +352,7 @@ async function touchWalking(page, name) {
     return {
       mode: d.playerMode,
       paused: !document.querySelector("#pause-veil").hidden,
-      walker: { x: +d.walkerX, z: +d.walkerZ, yaw: +d.walkerYaw, pitch: +d.walkerPitch },
+      walker: { x: +d.walkerX, y: +d.walkerY, z: +d.walkerZ, yaw: +d.walkerYaw, pitch: +d.walkerPitch },
     };
   });
   assert.equal(transition.mode, "walking");
@@ -358,14 +426,14 @@ async function runCase(name, engine, viewport, { touch = false, canvas = false, 
     const training = await sampleScene(page);
     const city = page.locator('.mode-switch [data-mode="city"]');
     if (touch) await city.tap(); else await city.click();
-    await page.waitForFunction(() => document.querySelector("#viewport").dataset.map === "bangkok");
+    await page.waitForFunction(id => document.querySelector("#viewport").dataset.map === id, cityMap.id);
     await playerMode(page, "driving");
     const actual = await state(page);
     if (canvas) assert.equal(actual.renderer, "canvas");
     if (name === "chromium") assert.equal(actual.renderer, "webgl");
     const cityPixels = await sampleScene(page, name + "-city");
-    assertRendered(cityPixels, "Bangkok");
-    assert.ok(difference(training, cityPixels) > 2, "Selecting Bangkok must replace the training scenery");
+    assertRendered(cityPixels, "Rama II");
+    assert.ok(difference(training, cityPixels) > 2, "Selecting Rama II must replace the training scenery");
     const minimap = await page.locator("#city-minimap").evaluate(canvas => {
       const bounds = canvas.getBoundingClientRect();
       return {
@@ -376,6 +444,7 @@ async function runCase(name, engine, viewport, { touch = false, canvas = false, 
     assert.ok(minimap.w > 32 && minimap.h > 32 && minimap.nonempty, "The city minimap must be drawn");
     assert.ok(minimap.displayHeight >= 60 && Math.abs(minimap.displayWidth / minimap.displayHeight - 1) < 0.1,
       "The minimap must remain a visible square: " + JSON.stringify(minimap));
+    await inspectRama2Map(page, name);
     if (touch) await touchMap(page, name);
     if (mapOnly && touch) {
       await page.locator("#explore-action").tap();
@@ -391,6 +460,10 @@ async function runCase(name, engine, viewport, { touch = false, canvas = false, 
       if (full) await inspectMapAndAtmosphere(page, name);
       await measureWalkingFrames(page, name);
     }
+    await page.locator('.mode-switch [data-mode="free"]').click();
+    await page.waitForFunction(() => document.querySelector("#viewport").dataset.map === "training");
+    await playerMode(page, "driving");
+    assertRendered(await sampleScene(page, name + "-training-return"), "Training course after leaving Rama II");
     assert.deepEqual(errors, [], "Browser runtime errors");
     assert.deepEqual(failures, [], "Failed application assets");
     console.log(name + (mapOnly ? ": city scene and map UI passed at " : ": city scene, walking and vehicle interaction passed at ") + url);

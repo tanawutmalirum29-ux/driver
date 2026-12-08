@@ -49,10 +49,21 @@ async function state(page) {
 const gap = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const difference = (a, b) => a.reduce((total, value, i) => total + Math.abs(value - b[i]), 0) / a.length;
 
+async function captureRegion(page, selector, file) {
+  const clip = await page.locator(selector).boundingBox();
+  assert.ok(clip && Object.values(clip).every(Number.isFinite) && clip.width > 0 && clip.height > 0,
+    "Screenshot target must have visible bounds: " + selector);
+  // The game has already satisfied its state/position checks. Capture those
+  // on-screen pixels directly: locator.screenshot adds a scroll/stability wait
+  // which can exhaust its action timeout on a busy software-rendering runner.
+  const png = await page.screenshot({ clip, timeout: 60000 });
+  if (file && evidence) await writeFile(join(evidence, file + ".png"), png);
+  return png;
+}
+
 async function sampleScene(page, file) {
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  const png = await page.locator("#viewport").screenshot();
-  if (file && evidence) await writeFile(join(evidence, file + ".png"), png);
+  const png = await captureRegion(page, "#viewport", file);
   return page.evaluate(async encoded => {
     const image = new Image();
     image.src = "data:image/png;base64," + encoded;
@@ -211,7 +222,7 @@ async function touchMap(page, name) {
       bounds.top >= -1 && bounds.bottom <= innerHeight + 1;
   });
   assert.ok(fits, "The map dialog must fit within the touch viewport");
-  if (evidence) await page.locator("#dialog").screenshot({ path: join(evidence, name + "-map.png") });
+  if (evidence) await captureRegion(page, "#dialog", name + "-map");
   await page.locator("#dialog [data-act=close]").tap();
   await page.locator("#dialog").waitFor({ state: "hidden" });
   const after = await state(page);
@@ -232,7 +243,7 @@ async function checkWalkingControlLayout(page, name) {
     });
     assert.ok(receivesHit, "Walking target must remain clear: " + selector);
   }
-  if (evidence) await page.locator("#screen-panel").screenshot({ path: join(evidence, name + "-touch-controls.png") });
+  if (evidence) await captureRegion(page, "#screen-panel", name + "-touch-controls");
 }
 
 async function touchWalking(page, name) {
@@ -275,7 +286,7 @@ async function touchWalking(page, name) {
   assert.ok(gap((await state(page)).walker, paused) < 0.01, "Walking must stop during pause");
   await page.locator('#pause-veil [data-act="start"]').click();
   await sampleScene(page, name + "-touch-walk");
-  if (evidence) await page.locator("#screen-panel").screenshot({ path: join(evidence, name + "-touch-controls.png") });
+  if (evidence) await captureRegion(page, "#screen-panel", name + "-touch-controls");
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
     "City UI overflows the touch viewport");
 }

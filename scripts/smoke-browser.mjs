@@ -23,102 +23,175 @@ async function waitForServer() {
 
 async function sampledPixels(page, clip) {
   const screenshot = await page.screenshot({ clip });
-  return page.evaluate(async encoded => {
+  return page.evaluate(async (encoded) => {
     const img = new Image();
     img.src = "data:image/png;base64," + encoded;
     await img.decode();
-    const c = document.createElement("canvas"); c.width = 48; c.height = 32;
-    const ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0, 48, 32);
-    const rgba = ctx.getImageData(0,0,48,32).data;
-    return Array.from(rgba).filter((_,i) => i % 4 !== 3);
+    const c = document.createElement("canvas");
+    c.width = 48;
+    c.height = 32;
+    const ctx = c.getContext("2d");
+    ctx.drawImage(img, 0, 0, 48, 32);
+    const rgba = ctx.getImageData(0, 0, 48, 32).data;
+    return Array.from(rgba).filter((_, i) => i % 4 !== 3);
   }, screenshot.toString("base64"));
 }
-const delta = (a,b) => a.reduce((sum,v,i)=>sum+Math.abs(v-b[i]),0)/a.length;
+const delta = (a, b) => a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length;
 async function cameraAt(page, predicate, arg) {
-  await page.waitForFunction(predicate,arg,{timeout:12000});
+  await page.waitForFunction(predicate, arg, { timeout: 12000 });
 }
 async function dragLook(page, dx, dy) {
   const b = await page.locator("#viewport").boundingBox();
-  const x = b.x+b.width*0.51, y = b.y+b.height*0.38;
-  await page.mouse.move(x,y); await page.mouse.down();
-  await page.mouse.move(x+dx*b.width,y+dy*b.height,{steps:5}); await page.mouse.up();
+  const x = b.x + b.width * 0.51,
+    y = b.y + b.height * 0.38;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + dx * b.width, y + dy * b.height, { steps: 5 });
+  await page.mouse.up();
 }
 async function straight(page) {
   await page.keyboard.press("k");
-  await cameraAt(page,()=>{const d=document.querySelector("#viewport").dataset;return Math.abs(+d.headYaw)<0.002 && Math.abs(+d.headPitch+Math.PI/20)<0.002 && +d.headZoom<1.002;});
+  await cameraAt(page, () => {
+    const d = document.querySelector("#viewport").dataset;
+    return (
+      Math.abs(+d.headYaw) < 0.002 && Math.abs(+d.headPitch + Math.PI / 20) < 0.002 && +d.headZoom < 1.002
+    );
+  });
 }
 async function checkHeadLook(page, capture) {
   async function save(name) {
     if (!capture || !process.env.DRIVELAB_EVIDENCE_DIR) return;
     const dir = process.env.DRIVELAB_EVIDENCE_DIR;
-    await mkdir(dir,{recursive:true});
-    await writeFile(join(dir,name+".png"),await page.locator("#viewport").screenshot());
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, name + ".png"), await page.locator("#viewport").screenshot());
   }
   await page.locator(".mode-switch [data-mode=lesson]").click();
   await straight(page);
-  const vp=page.locator("#viewport"), monitor=page.locator("#dash-console");
-  const b=await vp.boundingBox();
-  const clip={x:b.x+b.width*0.24,y:b.y+b.height*0.65,width:b.width*0.52,height:b.height*0.23};
-  const baseline=await sampledPixels(page,clip), control=await monitor.boundingBox();
-  const fixed=await page.locator("#performance").boundingBox();
-  const car=()=>vp.evaluate(el=>[el.dataset.carX,el.dataset.carZ,el.dataset.carYaw]);
-  const original=await car();
+  const vp = page.locator("#viewport"),
+    monitor = page.locator("#dash-console");
+  const b = await vp.boundingBox();
+  const clip = {
+    x: b.x + b.width * 0.24,
+    y: b.y + b.height * 0.65,
+    width: b.width * 0.52,
+    height: b.height * 0.23,
+  };
+  const baseline = await sampledPixels(page, clip),
+    control = await monitor.boundingBox();
+  const fixed = await page.locator("#performance").boundingBox();
+  const car = () => vp.evaluate((el) => [el.dataset.carX, el.dataset.carZ, el.dataset.carYaw]);
+  const original = await car();
   await save("forward");
-  for(const [dx,dy,axis,sign] of [[0.22,0,"headYaw",-1],[-0.22,0,"headYaw",1],[0,-0.22,"headPitch",-1],[0,0.30,"headPitch",1]]){
-    await dragLook(page,dx,dy);
-    await cameraAt(page,([axis,sign])=>sign*Number(document.querySelector("#viewport").dataset[axis])>0.37,[axis,sign]);
-    assert.ok(delta(baseline,await sampledPixels(page,clip))>7,"The physical dashboard must leave its former pixels");
-    assert.notDeepEqual(await monitor.boundingBox(),control,"The console must track its surface");
-    assert.deepEqual(await page.locator("#performance").boundingBox(),fixed,"HUD moved with the head");
-    assert.deepEqual(await car(),original,"Looking steered the parked car");
-    await save(dx>0?"left":dx<0?"right":dy<0?"down":"up");
+  for (const [dx, dy, axis, sign] of [
+    [0.22, 0, "headYaw", -1],
+    [-0.22, 0, "headYaw", 1],
+    [0, -0.22, "headPitch", -1],
+    [0, 0.3, "headPitch", 1],
+  ]) {
+    await dragLook(page, dx, dy);
+    await cameraAt(
+      page,
+      ([axis, sign]) => sign * Number(document.querySelector("#viewport").dataset[axis]) > 0.37,
+      [axis, sign],
+    );
+    assert.ok(
+      delta(baseline, await sampledPixels(page, clip)) > 7,
+      "The physical dashboard must leave its former pixels",
+    );
+    assert.notDeepEqual(await monitor.boundingBox(), control, "The console must track its surface");
+    assert.deepEqual(await page.locator("#performance").boundingBox(), fixed, "HUD moved with the head");
+    assert.deepEqual(await car(), original, "Looking steered the parked car");
+    await save(dx > 0 ? "left" : dx < 0 ? "right" : dy < 0 ? "down" : "up");
     // Tap unoccupied glass/interior. The reset button is available over interactive parts.
-    if(dx>0) {
-      const free=await vp.evaluate(el=>{
-        const b=el.getBoundingClientRect();
-        for(const y of [0.32,0.46,0.6])for(const x of [0.41,0.64,0.75]){
-          const p=[b.x+x*b.width,b.y+y*b.height];
-          if(document.elementFromPoint(...p)===el)return p;
-        }
+    if (dx > 0) {
+      const free = await vp.evaluate((el) => {
+        const b = el.getBoundingClientRect();
+        for (const y of [0.32, 0.46, 0.6])
+          for (const x of [0.41, 0.64, 0.75]) {
+            const p = [b.x + x * b.width, b.y + y * b.height];
+            if (document.elementFromPoint(...p) === el) return p;
+          }
       });
-      assert.ok(free);await page.mouse.click(...free);
-      await cameraAt(page,()=>Math.abs(+document.querySelector("#viewport").dataset.headYaw)<0.003);
+      assert.ok(free);
+      await page.mouse.click(...free);
+      await cameraAt(page, () => Math.abs(+document.querySelector("#viewport").dataset.headYaw) < 0.003);
     } else await straight(page);
   }
-  for(const [key,sign] of [["j",-1],["l",1]]){
+  for (const [key, sign] of [
+    ["j", -1],
+    ["l", 1],
+  ]) {
     await page.keyboard.press(key);
-    await cameraAt(page,s=>s*Number(document.querySelector("#viewport").dataset.headYaw)>2.25,sign);
-    assert.ok(await monitor.isHidden());assert.deepEqual(await car(),original);
-    await save(key==="j"?"blind-left":"blind-right");
-    assert.ok(delta(baseline,await sampledPixels(page,clip))>7);
+    await cameraAt(page, (s) => s * Number(document.querySelector("#viewport").dataset.headYaw) > 2.25, sign);
+    assert.ok(await monitor.isHidden());
+    assert.deepEqual(await car(), original);
+    await save(key === "j" ? "blind-left" : "blind-right");
+    assert.ok(delta(baseline, await sampledPixels(page, clip)) > 7);
   }
   await straight(page);
-  assert.ok(delta(baseline,await sampledPixels(page,clip))<4,"Recentring should reproduce the same parked cabin");
+  assert.ok(
+    delta(baseline, await sampledPixels(page, clip)) < 4,
+    "Recentring should reproduce the same parked cabin",
+  );
 }
 async function checkMirrors(page) {
-  for (const name of ["rear","left","right"]) {
+  const samples = {};
+  for (const name of ["rear", "left", "right"]) {
     await straight(page);
-    if(name!=="rear") await dragLook(page,name==="left"?0.18:-0.095,0);
-    const hotspot=page.locator('#mirror-hotspots [data-view="'+name+'"]');
+    if (name !== "rear") await dragLook(page, name === "left" ? 0.18 : -0.095, 0);
+    const hotspot = page.locator('#mirror-hotspots [data-view="' + name + '"]');
     await hotspot.click();
-    await cameraAt(page,n=>{const d=document.querySelector("#viewport").dataset;return d.view===n && +d.headZoom>1.305;},name);
-    const clip=await hotspot.evaluate(el=>{
-      const b=document.querySelector("#viewport").getBoundingClientRect(), s=el.style;
-      const size=(prop,scale)=>parseFloat(s[prop])*scale/100;
-      const w=size("width",b.width), h=size("height",b.height);
-      return {x:b.x+size("left",b.width)+0.15*w,y:b.y+size("top",b.height)+0.20*h,width:0.7*w,height:0.60*h,ratio:w/b.width};
+    await cameraAt(
+      page,
+      (n) => {
+        const d = document.querySelector("#viewport").dataset;
+        return d.view === n && +d.headZoom > 1.305;
+      },
+      name,
+    );
+    const clip = await hotspot.evaluate((el) => {
+      const b = document.querySelector("#viewport").getBoundingClientRect(),
+        s = el.style;
+      const size = (prop, scale) => (parseFloat(s[prop]) * scale) / 100;
+      const w = size("width", b.width),
+        h = size("height", b.height);
+      return {
+        x: b.x + size("left", b.width) + 0.15 * w,
+        y: b.y + size("top", b.height) + 0.2 * h,
+        width: 0.7 * w,
+        height: 0.6 * h,
+        ratio: w / b.width,
+      };
     });
-    assert.ok(clip.ratio>0.035 && clip.ratio<0.65,"Focused mirror must stay in its housing");
-    const {ratio,...inside}=clip, rgb=await sampledPixels(page,inside);
-    const bright=rgb.filter(v=>v>48).length/rgb.length;
-    assert.ok(bright>0.12 && Math.max(...rgb)-Math.min(...rgb)>28,"Mirror glass is blank or occluded: "+name);
-    await page.locator("#leave-view").click({position:{x:Math.round(clip.x-(await page.locator("#viewport").boundingBox()).x+3),y:Math.round(clip.y-(await page.locator("#viewport").boundingBox()).y+2)}});
-    await cameraAt(page,()=>document.querySelector("#viewport").dataset.view==="front" && +document.querySelector("#viewport").dataset.headZoom<1.003);
+    assert.ok(clip.ratio > 0.035 && clip.ratio < 0.65, "Focused mirror must stay in its housing");
+    const { ratio, ...inside } = clip,
+      rgb = await sampledPixels(page, inside);
+    samples[name] = rgb;
+    const bright = rgb.filter((v) => v > 48).length / rgb.length;
+    assert.ok(
+      bright > 0.12 && Math.max(...rgb) - Math.min(...rgb) > 28,
+      "Mirror glass is blank or occluded: " + name,
+    );
+    await page
+      .locator("#leave-view")
+      .click({
+        position: {
+          x: Math.round(clip.x - (await page.locator("#viewport").boundingBox()).x + 3),
+          y: Math.round(clip.y - (await page.locator("#viewport").boundingBox()).y + 2),
+        },
+      });
+    await cameraAt(
+      page,
+      () =>
+        document.querySelector("#viewport").dataset.view === "front" &&
+        +document.querySelector("#viewport").dataset.headZoom < 1.003,
+    );
   }
+  return samples;
 }
 
 async function checkPracticalLessons(page) {
-  const {lessons} = await import("../src/lessons.js");
+  const { lessons } = await import("../src/lessons.js");
   for (const [index, lesson] of lessons.entries()) {
     const title = lesson.title;
     await page.locator("nav [data-nav=lessons]").click();
@@ -134,16 +207,31 @@ async function checkPracticalLessons(page) {
   await page.keyboard.press("Escape");
 }
 
-async function smoke(name, engine, launch, viewport, { forceCanvas = false, path = "/", selfContained = true } = {}) {
+async function smoke(
+  name,
+  engine,
+  launch,
+  viewport,
+  { forceCanvas = false, path = "/", selfContained = true } = {},
+) {
   const browser = await engine.launch(launch);
   try {
     const page = await browser.newPage({ viewport, hasTouch: name !== "desktop" });
     page.setDefaultTimeout(15000);
-    const errors = [], scripts = [], failed = [];
-    page.on("pageerror", error => errors.push(error.message));
-    page.on("request", request => { if (request.resourceType() === "script") scripts.push(request.url()); });
-    page.on("requestfailed", request => { if (["script", "image"].includes(request.resourceType())) failed.push(request.url()); });
-    await page.goto(url + path + "?diagnostics&v=" + version, { waitUntil: "domcontentloaded", timeout: 60000 });
+    const errors = [],
+      scripts = [],
+      failed = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("request", (request) => {
+      if (request.resourceType() === "script") scripts.push(request.url());
+    });
+    page.on("requestfailed", (request) => {
+      if (["script", "image"].includes(request.resourceType())) failed.push(request.url());
+    });
+    await page.goto(url + path + "?diagnostics&graphics=webgl&v=" + version, {
+      waitUntil: "domcontentloaded",
+      timeout: 60000,
+    });
     await page.locator("#viewport.scene-ready").waitFor({ timeout: 60000 });
     assert.equal(await page.locator("#startup-status").isHidden(), true);
     assert.equal(await page.locator("#system-status").textContent(), "ระบบพร้อม");
@@ -157,21 +245,26 @@ async function smoke(name, engine, launch, viewport, { forceCanvas = false, path
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#system-status").textContent(), "กำลังฝึกขับ");
     if (path === "/standard.html") {
-      assert.deepEqual(errors,[]); assert.deepEqual(failed,[]);
-      console.log(name + ": start and resume passed (" + renderer + ")"); return;
+      assert.deepEqual(errors, []);
+      assert.deepEqual(failed, []);
+      console.log(name + ": start and resume passed (" + renderer + ")");
+      return;
     }
     // Focus stays within the cockpit, and a tap on the scene exits every mirror.
     await page.locator(".mode-switch [data-mode=free]").click();
     if (name === "desktop") assert.equal(renderer, "webgl");
-    await checkMirrors(page);
+    const parkedMirrors = await checkMirrors(page);
     await page.locator("#dash-console").click();
-    await cameraAt(page,()=>+document.querySelector("#viewport").dataset.headZoom>1.25);
-    const physical = act => page.locator('#cabin-controls [data-act="'+act+'"]');
+    await cameraAt(page, () => +document.querySelector("#viewport").dataset.headZoom > 1.25);
+    const physical = (act) => page.locator('#cabin-controls [data-act="' + act + '"]');
     await page.keyboard.down("s");
-    for (const act of ["belt","engine","parking"]) {
-      const button = physical(act), initial = await button.getAttribute("aria-pressed");
-      await button.click(); assert.notEqual(await button.getAttribute("aria-pressed"),initial,act);
-      await button.click(); assert.equal(await button.getAttribute("aria-pressed"),initial,act);
+    for (const act of ["belt", "engine", "parking"]) {
+      const button = physical(act),
+        initial = await button.getAttribute("aria-pressed");
+      await button.click();
+      assert.notEqual(await button.getAttribute("aria-pressed"), initial, act);
+      await button.click();
+      assert.equal(await button.getAttribute("aria-pressed"), initial, act);
     }
     await page.keyboard.up("s");
     const hazard = page.locator('#cabin-controls [data-act="hazards"]');
@@ -192,38 +285,68 @@ async function smoke(name, engine, launch, viewport, { forceCanvas = false, path
     // Sample just the road video while stopped in R on either renderer. Only
     // the vehicle pose changes between these two frames.
     const monitor = await page.locator("#dash-console").boundingBox();
-    const clip = { x: monitor.x + monitor.width * 0.2, y: monitor.y + monitor.height * 0.32,
-      width: monitor.width * 0.6, height: monitor.height * 0.45 };
-    const before = await sampledPixels(page,clip);
+    const clip = {
+      x: monitor.x + monitor.width * 0.2,
+      y: monitor.y + monitor.height * 0.32,
+      width: monitor.width * 0.6,
+      height: monitor.height * 0.45,
+    };
+    const before = await sampledPixels(page, clip);
     await page.keyboard.down("d");
-    await cameraAt(page,()=>+document.querySelector("#viewport").dataset.steer>0.20);
-    assert.ok(delta(before,await sampledPixels(page,clip))>1,"Steering must move the rendered parking guides");
+    await cameraAt(page, () => +document.querySelector("#viewport").dataset.steer > 0.2);
+    assert.ok(
+      delta(before, await sampledPixels(page, clip)) > 1,
+      "Steering must move the rendered parking guides",
+    );
     await page.keyboard.up("d");
-    await cameraAt(page,()=>Math.abs(+document.querySelector("#viewport").dataset.steer)<0.005);
+    await cameraAt(page, () => Math.abs(+document.querySelector("#viewport").dataset.steer) < 0.005);
     const yawBefore = await page.locator("#viewport").getAttribute("data-car-yaw");
     await page.keyboard.up("s");
     await page.keyboard.down("w");
     await page.waitForFunction(() => Number(document.querySelector("#speed").textContent) >= 5);
     await page.keyboard.press("l");
-    await cameraAt(page,()=>+document.querySelector("#viewport").dataset.headYaw>2.1);
-    assert.equal(await page.locator("#viewport").getAttribute("data-car-yaw"),yawBefore,"Head check changed moving-car heading");
+    await cameraAt(page, () => +document.querySelector("#viewport").dataset.headYaw > 2.1);
+    assert.equal(
+      await page.locator("#viewport").getAttribute("data-car-yaw"),
+      yawBefore,
+      "Head check changed moving-car heading",
+    );
     await straight(page);
     await page.keyboard.up("w");
     await page.keyboard.down("s");
     await page.waitForFunction(() => Number(document.querySelector("#speed").textContent) === 0);
     await page.waitForTimeout(250);
-    const rearChange=delta(before,await sampledPixels(page,clip));
-    assert.ok(rearChange>2,"The live rear image should move with the car ("+renderer+", mean delta "+rearChange.toFixed(2)+")");
+    const rearChange = delta(before, await sampledPixels(page, clip));
+    assert.ok(
+      rearChange > 2,
+      "The live rear image should move with the car (" +
+        renderer +
+        ", mean delta " +
+        rearChange.toFixed(2) +
+        ")",
+    );
     await page.keyboard.press("1");
     await page.keyboard.up("s");
     assert.equal(await page.locator("#dash-console").getAttribute("data-camera"), "map");
-    await checkHeadLook(page,name==="desktop");
+    if (name === "desktop") {
+      const movedMirrors = await checkMirrors(page);
+      for (const id of ["rear", "left", "right"]) {
+        const difference = delta(parkedMirrors[id], movedMirrors[id]);
+        assert.ok(
+          difference > 1,
+          "Reflection must track the moving car: " + id + " (" + difference.toFixed(2) + ")",
+        );
+      }
+    }
+    await checkHeadLook(page, name === "desktop");
     if (name === "desktop") await checkPracticalLessons(page);
     assert.deepEqual(errors, []);
     assert.deepEqual(failed, []);
     if (selfContained) assert.deepEqual(scripts, [], "Main page must not request external scripts");
     console.log(name + ": ready, input, pause/resume passed (" + renderer + ") at " + url + path);
-  } finally { await browser.close(); }
+  } finally {
+    await browser.close();
+  }
 }
 async function missingModuleRecovery() {
   const browser = await chromium.launch();
@@ -413,23 +536,40 @@ async function touchCockpit(name, engine, size, launch = {}, realTouch = false) 
 
 const swift = { args: ["--enable-unsafe-swiftshader"] };
 const cases = {
-  desktop: () => smoke("desktop", chromium, swift, { width:1280,height:800 }),
-  fallback: () => smoke("Canvas fallback", chromium, { args:["--disable-webgl"] }, { width:844,height:390 }, { forceCanvas:true }),
-  webkit: () => smoke("tablet WebKit", webkit, {}, { width:1024,height:768 }),
-  ipad: () => touchCockpit("iPad WebKit landscape", webkit, { width:1366,height:1024 }),
-  iphone: () => touchCockpit("iPhone WebKit portrait", webkit, { width:390,height:844 }),
-  landscape: () => touchCockpit("phone Chromium landscape", chromium, { width:844,height:390 }, swift, true),
-  portrait: () => touchCockpit("phone Chromium portrait", chromium, { width:390,height:844 }, swift),
+  desktop: () => smoke("desktop", chromium, swift, { width: 1280, height: 800 }),
+  fallback: () =>
+    smoke(
+      "Canvas fallback",
+      chromium,
+      { args: ["--disable-webgl"] },
+      { width: 844, height: 390 },
+      { forceCanvas: true },
+    ),
+  webkit: () => smoke("tablet WebKit", webkit, {}, { width: 1024, height: 768 }),
+  ipad: () => touchCockpit("iPad WebKit landscape", webkit, { width: 1366, height: 1024 }),
+  iphone: () => touchCockpit("iPhone WebKit portrait", webkit, { width: 390, height: 844 }),
+  landscape: () =>
+    touchCockpit("phone Chromium landscape", chromium, { width: 844, height: 390 }, swift, true),
+  portrait: () => touchCockpit("phone Chromium portrait", chromium, { width: 390, height: 844 }, swift),
 };
 if (!remote) {
-  cases.alternate = () => smoke("alternate Vite entry",chromium,swift,{width:1280,height:800},{path:"/standard.html", selfContained:false});
+  cases.alternate = () =>
+    smoke(
+      "alternate Vite entry",
+      chromium,
+      swift,
+      { width: 1280, height: 800 },
+      { path: "/standard.html", selfContained: false },
+    );
   cases.recovery = missingModuleRecovery;
 }
 try {
   await waitForServer();
   const selected = process.argv.slice(2);
   for (const name of selected.length ? selected : Object.keys(cases)) {
-    assert.ok(Object.hasOwn(cases,name),"Unknown browser smoke case: "+name);
+    assert.ok(Object.hasOwn(cases, name), "Unknown browser smoke case: " + name);
     await cases[name]();
   }
-} finally { server?.kill(); }
+} finally {
+  server?.kill();
+}

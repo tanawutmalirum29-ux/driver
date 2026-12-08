@@ -5,11 +5,12 @@ export function frameMeter(initial = 2) {
     count = 0,
     slow = 0,
     fast = 0;
-  const stats = { tier: initial, fps: 0, ms: 0, calls: 0, lastDraw: 0 };
+  const stats = { tier: initial, fps: 0, ms: 0, calls: 0, lastDraw: 0, slowAtMinimum: 0 };
   return {
     stats,
     idle() {
       last = null;
+      stats.slowAtMinimum = 0;
     },
     sample(now, calls, adaptive = true) {
       stats.calls = calls;
@@ -21,6 +22,7 @@ export function frameMeter(initial = 2) {
       count++;
       if (total < 800 || count < 4) return false;
       stats.ms = total / count;
+      stats.slowAtMinimum = stats.tier === 0 && stats.ms > 85 ? stats.slowAtMinimum + total : 0;
       stats.fps = 1000 / stats.ms;
       total = count = 0;
       slow = stats.ms > 24 ? slow + 1 : 0;

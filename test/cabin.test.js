@@ -176,3 +176,13 @@ test("solid meshes leave clearance around the eye and the entire near plane acro
         }
   }
 });
+
+test("short stalls or idle scenes never trigger the automatic software renderer trial", () => {
+  const meter = frameMeter(0);
+  for (let i = 1; i <= 20; i++) meter.sample(i / 8, 70);
+  assert.ok(meter.stats.slowAtMinimum < 4000);
+  meter.idle();
+  assert.equal(meter.stats.slowAtMinimum, 0);
+  for (let i = 1; i <= 52; i++) meter.sample(4 + i / 8, 70);
+  assert.ok(meter.stats.slowAtMinimum >= 4000);
+});

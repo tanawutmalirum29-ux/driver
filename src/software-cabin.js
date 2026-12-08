@@ -129,6 +129,7 @@ export function softwareCabin(body) {
         tex = texturePixels(m.map),
         verts = p.count;
       let sharedOutcode = 63;
+      const ambient = mesh.geometry.attributes.color;
       for (let j = 0; j < verts; j++) {
         const x = p.getX(j),
           y = p.getY(j),
@@ -150,6 +151,7 @@ export function softwareCabin(body) {
           : 0.73 +
             0.32 *
               Math.max(0, n.fromBufferAttribute(normal, j).applyNormalMatrix(normalMatrix).dot(sunlight));
+        if (ambient) clip[k + 4] *= Math.sqrt(ambient.getX(j));
       }
       if (sharedOutcode) return;
       calls++;

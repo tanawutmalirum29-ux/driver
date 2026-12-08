@@ -932,7 +932,7 @@ export function createWorld(canvas, loadManager) {
     scene.background = tex;
     // A small lighting panorama keeps brushed trim and curved leather responsive
     // to the windows without prefiltering the full-resolution background.
-    const light = canvasTexture(512, 256, (ctx,w,h) => ctx.drawImage(tex.image,0,0,w,h));
+    const light = canvasTexture(512, 256, (ctx, w, h) => ctx.drawImage(tex.image, 0, 0, w, h));
     light.mapping = THREE.EquirectangularReflectionMapping;
     scene.environment = light;
     scene.environmentIntensity = 0.38;
@@ -960,7 +960,9 @@ export function createWorld(canvas, loadManager) {
   buildGround(scene, loader, renderer);
   scenery(scene, loader);
   scene.updateMatrixWorld(true);
-  scene.traverse(obj => { if (obj.isMesh) obj.matrixAutoUpdate = false; });
+  scene.traverse((obj) => {
+    if (obj.isMesh) obj.matrixAutoUpdate = false;
+  });
   const targetGroups = Object.fromEntries(
     Object.keys(targets).map((key) => {
       const g = targetMesh(key);
@@ -979,7 +981,8 @@ export function createWorld(canvas, loadManager) {
   apron.position.set(23, 0, 5.5);
   apron.receiveShadow = true;
   scene.add(apron);
-  const rig = createRig(), cockpit = createCockpit();
+  const rig = createRig(),
+    cockpit = createCockpit();
   scene.add(rig.vehicle);
   rig.vehicle.add(cockpit.body);
   const meter = frameMeter(touchDevice ? 1 : 2);
@@ -988,14 +991,32 @@ export function createWorld(canvas, loadManager) {
     const surface = name === "backup" ? surfaces.console : surfaces[name];
     const target = new THREE.WebGLRenderTarget(1, 1);
     cockpit.attach(name, target.texture);
-    return { name, mesh, surface, target, camera: new THREE.PerspectiveCamera(60, 1, 0.02, 450),
-      updated: -Infinity, revision: -1, visible: false };
+    return {
+      name,
+      mesh,
+      surface,
+      target,
+      camera: new THREE.PerspectiveCamera(60, 1, 0.02, 450),
+      updated: -Infinity,
+      revision: -1,
+      visible: false,
+    };
   });
-  let width = 1, height = 1, projection, nextFeed = Infinity, revision = 0, feedKey = "";
+  let width = 1,
+    height = 1,
+    projection,
+    nextFeed = Infinity,
+    revision = 0,
+    feedKey = "";
+  let qualityDirty = true;
   function applyQuality() {
+    qualityDirty = false;
     const tier = meter.stats.tier;
-    renderer.setPixelRatio(Math.min(devicePixelRatio || 1, [0.85, 1.25, 1.65][tier], [900,1250,1680][tier] / width));
+    renderer.setPixelRatio(
+      Math.min(devicePixelRatio || 1, [0.85, 1.25, 1.65][tier], [900, 1250, 1680][tier] / width),
+    );
     renderer.setSize(width, height, false);
+    cockpit.setDetail(tier);
     const shadows = tier > 0;
     if (renderer.shadowMap.enabled !== shadows) {
       renderer.shadowMap.enabled = shadows;
@@ -1003,8 +1024,8 @@ export function createWorld(canvas, loadManager) {
     }
     for (const feed of feeds) {
       const base = feed.name === "backup" ? 448 : feed.name === "rear" ? 384 : 256;
-      const w = Math.round(base * [0.50, 0.75, 1][tier]);
-      feed.target.setSize(w, Math.max(16, Math.round(w * feed.surface.height / feed.surface.width)));
+      const w = Math.round(base * [0.5, 0.75, 1][tier]);
+      feed.target.setSize(w, Math.max(16, Math.round((w * feed.surface.height) / feed.surface.width)));
       feed.revision = -1;
     }
     nextFeed = 0;
@@ -1012,8 +1033,14 @@ export function createWorld(canvas, loadManager) {
   return {
     stats: meter.stats,
     idle: meter.idle,
-    needsFrame(time) { return time >= nextFeed; },
-    resize(w, h) { width = w; height = h; applyQuality(); },
+    needsFrame(time) {
+      return qualityDirty || time >= nextFeed;
+    },
+    resize(w, h) {
+      width = w;
+      height = h;
+      qualityDirty = true;
+    },
     setTraffic(position, pedestrian) {
       setPedestrian(pedestrian);
       otherSedan.position.set(position?.x ?? 23, 0.03, position?.z ?? 5.7);
@@ -1024,49 +1051,73 @@ export function createWorld(canvas, loadManager) {
       revision++;
     },
     render(car, view, time, force, head, sceneKey) {
+      if (qualityDirty) applyQuality();
       rig.update(car, head, width / height);
       cockpit.update(car, time);
       rig.vehicle.updateMatrixWorld(true);
       projection = localProjection(rig);
-      if (feedKey !== sceneKey || force) { revision++; feedKey = sceneKey; }
+      if (feedKey !== sceneKey || force) {
+        revision++;
+        feedKey = sceneKey;
+      }
       nextFeed = Infinity;
       let renderedFeed = false;
       renderer.info.reset();
       for (const f of feeds) f.mesh.visible = false;
       cockpit.display.visible = car.gear !== "R";
       // Render the stalest visible mirror first to spread GPU work between frames.
-      feeds.sort((a,b)=>a.updated-b.updated);
+      feeds.sort((a, b) => a.updated - b.updated);
       for (const f of feeds) {
         const active = f.name !== "backup" || car.gear === "R";
         const visible = active && !!projectSurface(f.surface, projection);
         const entered = visible && !f.visible;
         f.visible = visible;
         if (!visible || (!entered && f.revision === revision)) continue;
-        const hz = (f.name === view || f.name === "backup") ? [12,20,30][meter.stats.tier] : [5,9,13][meter.stats.tier];
+        const hz =
+          f.name === view || f.name === "backup"
+            ? [12, 20, 30][meter.stats.tier]
+            : [5, 9, 13][meter.stats.tier];
         if (!entered && f.revision >= 0) {
           const due = f.updated + 1 / hz;
-          if (time < due || renderedFeed) { nextFeed = Math.min(nextFeed, due); continue; }
+          if (time < due || renderedFeed) {
+            nextFeed = Math.min(nextFeed, due);
+            continue;
+          }
         }
         positionFeed(f.camera, f.name, rig);
         renderer.setRenderTarget(f.target);
         renderer.render(scene, f.camera);
-        f.updated = time; f.revision = revision; renderedFeed = true;
+        f.updated = time;
+        f.revision = revision;
+        renderedFeed = true;
       }
       for (const f of feeds) f.mesh.visible = f.name !== "backup" || car.gear === "R";
       cockpit.display.visible = true;
       renderer.setRenderTarget(null);
       renderer.render(scene, rig.camera);
-      if (meter.sample(time, renderer.info.render.calls)) applyQuality();
+      qualityDirty = meter.sample(time, renderer.info.render.calls);
       return projection;
     },
     dispose() {
-      const geometry = new Set(), materials = new Set(), textures = new Set();
-      scene.traverse(o => { if (o.geometry) geometry.add(o.geometry); if (o.material) materials.add(o.material); });
-      for (const m of materials) { if (m.map) textures.add(m.map); m.dispose(); }
+      const geometry = new Set(),
+        materials = new Set(),
+        textures = new Set();
+      scene.traverse((o) => {
+        if (o.geometry) geometry.add(o.geometry);
+        if (o.material) materials.add(o.material);
+      });
+      for (const m of materials) {
+        if (m.map) textures.add(m.map);
+        m.dispose();
+      }
       for (const g of geometry) g.dispose();
       for (const t of textures) t.dispose();
       for (const f of feeds) f.target.dispose();
-      scene.environment?.dispose(); scene.background?.dispose?.(); sun.shadow.dispose(); renderer.dispose();
+      cockpit.disposeMaterials();
+      scene.environment?.dispose();
+      scene.background?.dispose?.();
+      sun.shadow.dispose();
+      renderer.dispose();
     },
   };
 }

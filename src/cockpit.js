@@ -1041,15 +1041,63 @@ export function createCockpit({ software = false, instruments = createInstrument
     m.userData.live = true;
     m.userData.feed = name;
   }
+  // Bake the broad skylight falloff below the belt line into the static geometry.
+  // This keeps the footwell and the undersides shaded on the vertex-lit tier too.
+  body.updateMatrixWorld(true);
+  const lightPoint = new T.Vector3(),
+    lightNormal = new T.Vector3(),
+    normalMatrix = new T.Matrix3();
+  body.traverse((part) => {
+    if (!part.material?.isMeshStandardMaterial) return;
+    const pos = part.geometry.attributes.position,
+      normals = part.geometry.attributes.normal;
+    const colors = new Float32Array(pos.count * 3);
+    normalMatrix.getNormalMatrix(part.matrixWorld);
+    for (let i = 0; i < pos.count; i++) {
+      lightPoint.fromBufferAttribute(pos, i).applyMatrix4(part.matrixWorld);
+      lightNormal.fromBufferAttribute(normals, i).applyNormalMatrix(normalMatrix);
+      const daylight = T.MathUtils.smoothstep(lightPoint.y, 0.39, 1.13);
+      const bounce = 0.48 + 0.46 * daylight + 0.06 * Math.max(-0.5, lightNormal.y);
+      colors.set([bounce, bounce * 0.988, bounce * 0.971], i * 3);
+    }
+    part.geometry.setAttribute("color", new T.BufferAttribute(colors, 3));
+    part.material.vertexColors = true;
+  });
+  const materialPairs = new Map(),
+    litParts = [];
   if (!software) {
     batch(body);
     batch(steering);
+    body.traverse((part) => {
+      if (!part.material?.isMeshStandardMaterial) return;
+      const full = part.material;
+      if (!materialPairs.has(full))
+        materialPairs.set(
+          full,
+          new T.MeshLambertMaterial({
+            color: full.color,
+            map: full.map,
+            side: full.side,
+            vertexColors: true,
+          }),
+        );
+      litParts.push({ part, full, lite: materialPairs.get(full) });
+    });
   }
   return {
     body,
     feeds,
     display,
     instruments,
+    setDetail(tier) {
+      for (const { part, full, lite } of litParts) part.material = tier === 0 ? lite : full;
+    },
+    disposeMaterials() {
+      for (const [full, lite] of materialPairs) {
+        full.dispose();
+        lite.dispose();
+      }
+    },
     update(car, time) {
       steering.rotation.z = -car.wheelAngle;
       feeds.backup.visible = car.gear === "R";

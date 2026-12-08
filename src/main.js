@@ -64,7 +64,9 @@ const touchPointers = new Map();
 const look = { x: 0, y: 0 };
 const head = viewTarget("front", look);
 const hotspots = new Map();
-let diagnostics = new URLSearchParams(location.search).has("diagnostics");
+const query = new URLSearchParams(location.search);
+let diagnostics = query.has("diagnostics");
+let triedSoftware = false;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 let wheelDrag = null, headDrag = null;
 let touchSteering = 0;
@@ -1448,13 +1450,21 @@ touchLayout.addEventListener("change", () => {
 window.addEventListener("orientationchange", backgroundPause);
 
 function buildHotspots() {
-  $("#mirror-hotspots").innerHTML = ["rear", "left", "right"].map(name =>
-    `<button class="mirror-hotspot" data-surface="${name}" data-view="${name}" aria-label="ดู${viewNames[name]}" title="${viewNames[name]}"></button>`).join("");
+  $("#mirror-hotspots").innerHTML = ["rear", "left", "right"]
+    .map(
+      (name) =>
+        `<button class="mirror-hotspot" data-surface="${name}" data-view="${name}" aria-label="ดู${viewNames[name]}" title="${viewNames[name]}"></button>`,
+    )
+    .join("");
   $("#cabin-controls").innerHTML =
     '<div id="cabin-wheel" data-surface="wheel" class="cabin-wheel" role="slider" tabindex="0" aria-label="พวงมาลัยรถ" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0"></div>' +
     '<button id="dash-console" data-surface="console" class="cabin-control" data-view="console" aria-label="ดูจอกลางรถ"></button>' +
-    switches.map(([action, label]) =>
-      `<button data-act="${action}" data-surface="${action}" class="cabin-control" aria-label="${label}" title="${label}" aria-pressed="false"></button>`).join("");
+    switches
+      .map(
+        ([action, label]) =>
+          `<button data-act="${action}" data-surface="${action}" class="cabin-control" aria-label="${label}" title="${label}" aria-pressed="false"></button>`,
+      )
+      .join("");
   for (const el of $$("[data-surface]")) hotspots.set(el.dataset.surface, el);
 }
 function placeHotspots(projection) {
@@ -1462,12 +1472,21 @@ function placeHotspots(projection) {
     const points = projectSurface(surfaces[name], projection);
     el.hidden = !points || (isCloseup(view) && name === "wheel");
     if (el.hidden) continue;
-    const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
-    const x = Math.min(...xs), y = Math.min(...ys), w = Math.max(...xs)-x, h = Math.max(...ys)-y;
-    el.style.left = (100*x)+"%"; el.style.top = (100*y)+"%";
-    el.style.width = (100*w)+"%"; el.style.height = (100*h)+"%";
-    if (name !== "wheel") el.style.clipPath = "polygon(" + points.map(([a,b]) =>
-      (100*(a-x)/w)+"% "+(100*(b-y)/h)+"%").join(",") + ")";
+    const xs = points.map((p) => p[0]),
+      ys = points.map((p) => p[1]);
+    const x = Math.min(...xs),
+      y = Math.min(...ys),
+      w = Math.max(...xs) - x,
+      h = Math.max(...ys) - y;
+    el.style.left = 100 * x + "%";
+    el.style.top = 100 * y + "%";
+    el.style.width = 100 * w + "%";
+    el.style.height = 100 * h + "%";
+    if (name !== "wheel")
+      el.style.clipPath =
+        "polygon(" +
+        points.map(([a, b]) => (100 * (a - x)) / w + "% " + (100 * (b - y)) / h + "%").join(",") +
+        ")";
   }
 }
 function updateDiagnostics() {
@@ -1477,10 +1496,25 @@ function updateDiagnostics() {
   if (!diagnostics || !world) return;
   const { fps, ms, tier, calls, lastDraw } = world.stats;
   const idle = performance.now() / 1000 - lastDraw > 0.55;
-  line.textContent = (idle ? "พักการเรนเดอร์" : fps ? fps.toFixed(1) + " FPS · " + ms.toFixed(1) + " ms" : "รอเฟรมต่อเนื่อง") +
-    " · " + (viewport.dataset.renderer === "canvas" ? "Canvas" : ["Low","Medium","High"][tier]) + " · " + calls + (viewport.dataset.renderer === "canvas" ? " meshes" : " draws");
-  for (const [name,value] of Object.entries({headYaw:head.yaw,headPitch:head.pitch,headZoom:head.zoom,
-    carYaw:car.yaw,carX:car.x,carZ:car.z,steer:car.steer,frameMs:ms,fps})) viewport.dataset[name] = value.toFixed(5);
+  line.textContent =
+    (idle ? "พักการเรนเดอร์" : fps ? fps.toFixed(1) + " FPS · " + ms.toFixed(1) + " ms" : "รอเฟรมต่อเนื่อง") +
+    " · " +
+    (viewport.dataset.renderer === "canvas" ? "Canvas" : ["Low", "Medium", "High"][tier]) +
+    " · " +
+    calls +
+    (viewport.dataset.renderer === "canvas" ? " meshes" : " draws");
+  for (const [name, value] of Object.entries({
+    headYaw: head.yaw,
+    headPitch: head.pitch,
+    headZoom: head.zoom,
+    carYaw: car.yaw,
+    carX: car.x,
+    carZ: car.z,
+    steer: car.steer,
+    frameMs: ms,
+    fps,
+  }))
+    viewport.dataset[name] = value.toFixed(5);
 }
 function resize() {
   if (!world) return;
@@ -1569,6 +1603,11 @@ function animate(ms) {
     const projection = world.render(car, view, time, dirty, head, pose);
     if (dirty || pose !== poseKey) placeHotspots(projection);
     poseKey = pose;
+    if (!triedSoftware && viewport.dataset.renderer === "webgl" && world.stats.slowAtMinimum >= 4000 &&
+        query.get("graphics") !== "webgl") {
+      triedSoftware = true;
+      void compareRenderers(world);
+    }
   } else world.idle();
   if (dirty || dash !== cabinKey) {
     panel.classList.toggle("indicators-lit", Boolean(car.signal || car.hazards) && flashOn(time));
@@ -1602,6 +1641,41 @@ function firstFrame() {
   resize();
   placeHotspots(world.render(car, view, 0, true, head, ""));
 }
+async function compareRenderers(current) {
+  // Prepare the replacement offscreen. Captured pointers, the active lesson and
+  // the simulation live on the panel and continue during asynchronous loading.
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.id = "world";
+    canvas.setAttribute("aria-hidden", "true");
+    const { createFallback } = await import("./fallback.js");
+    const candidate = await withLoadTimeout(createFallback(canvas), "Canvas comparison");
+    if (document.hidden || current !== world || current.stats.slowAtMinimum < 4000) {
+      triedSoftware = false;
+      return;
+    }
+    const rect = viewport.getBoundingClientRect();
+    candidate.resize(Math.max(1, Math.round(rect.width)), Math.max(1, Math.round(rect.height)));
+    candidate.setTarget(mode === "lesson" ? training.target : null);
+    candidate.setTraffic(
+      mode === "lesson" ? training.traffic : null,
+      mode === "lesson" ? training.pedestrian : null,
+    );
+    candidate.render(car, view, performance.now() / 1000, true, head, poseKey);
+    const start = performance.now();
+    const projection = candidate.render(car, view, start / 1000, true, head, poseKey);
+    // Include the cost of a fully refreshed set of mirrors in the trial.
+    if (performance.now() - start > current.stats.ms * 0.72) return;
+    $("#world").replaceWith(canvas);
+    world = candidate;
+    viewport.dataset.renderer = "canvas";
+    placeHotspots(projection);
+    current.dispose();
+    dirty = true;
+  } catch (error) {
+    console.warn("DriveLab: could not compare renderers", error);
+  }
+}
 async function init() {
   buildHotspots();
   resetSession();
@@ -1631,6 +1705,7 @@ async function init() {
   viewport.classList.add("scene-ready");
   $("#startup-status").hidden = true;
   $("#world").addEventListener("webglcontextlost", (event) => {
+    if (event.target !== $("#world")) return;
     event.preventDefault();
     backgroundPause();
     message("การแสดงผลหยุดชั่วคราว กำลังคืนภาพสนามฝึก");

@@ -351,7 +351,7 @@ export async function createFallback(canvas) {
     cabin = createCockpit({ software: true }),
     raster = softwareCabin(cabin.body);
   rig.vehicle.add(cabin.body);
-  const meter = frameMeter(0);
+  const meter = frameMeter(2);
   const feeds = Object.entries(cabin.feeds).map(([name, mesh]) => {
     const surface = name === "backup" ? surfaces.console : surfaces[name],
       img = document.createElement("canvas");
@@ -371,18 +371,28 @@ export async function createFallback(canvas) {
       key: null,
     };
   });
-  let nextFeed = Infinity;
+  let nextFeed = Infinity,
+    width = 1,
+    height = 1,
+    qualityDirty = true;
+  function applyQuality() {
+    const tier = meter.stats.tier;
+    const scale = Math.min(1, [440, 520, 620][tier] / width, [270, 330, 390][tier] / height);
+    w = canvas.width = Math.max(1, Math.round(width * scale));
+    h = canvas.height = Math.max(1, Math.round(height * scale));
+    for (const f of feeds) f.key = null;
+    qualityDirty = false;
+  }
   return {
     stats: meter.stats,
     idle: meter.idle,
     needsFrame(time) {
-      return time >= nextFeed;
+      return qualityDirty || time >= nextFeed;
     },
-    resize(width, height) {
-      const scale = Math.min(1, 620 / width, 390 / height);
-      w = canvas.width = Math.max(1, Math.round(width * scale));
-      h = canvas.height = Math.max(1, Math.round(height * scale));
-      for (const f of feeds) f.key = null;
+    resize(viewWidth, viewHeight) {
+      width = viewWidth;
+      height = viewHeight;
+      qualityDirty = true;
     },
     setTarget(value) {
       target = value;
@@ -393,7 +403,8 @@ export async function createFallback(canvas) {
       pedestrian = walker;
     },
     render(car, view, time, force, head, sceneKey) {
-      rig.update(car, head, w / h);
+      if (qualityDirty) applyQuality();
+      rig.update(car, head, width / height);
       cabin.update(car, time);
       rig.vehicle.updateMatrixWorld(true);
       const projection = localProjection(rig);
@@ -423,7 +434,7 @@ export async function createFallback(canvas) {
       cabin.display.visible = true;
       paint(ctx, rig.camera, w, h);
       calls += raster(ctx, w, h, rig.camera);
-      meter.sample(time, calls, false);
+      qualityDirty = meter.sample(time, calls);
       return projection;
     },
   };

@@ -7,9 +7,8 @@ import { Vehicle, gears, gearNames, maxRoadSteer, steeringRatio, flashOn } from 
 import { Training, lessons } from "./lessons.js";
 import { inBox, targets } from "./course.js";
 import { createWorld } from "./world.js";
-import { glass, screen, cabinY, clamp, seatFrame, isCloseup, glanceDirections,
-  headYawLimit, headPitchLimit, observedDirection } from "./cabin-layout.js";
-import { createCockpit, viewNames, mirrorViews } from "./cockpit.js";
+import { clamp, headTarget, isCloseup, glanceDirections, observedDirection, projectedFace, viewNames, mirrorViews } from "./cabin-layout.js";
+import { FrameMeter, qualityLevels } from "./render-quality.js";
 import { CarAudio } from "./audio.js";
 
 const touchLayout = matchMedia("(any-pointer: coarse), (max-width: 740px)");
@@ -42,7 +41,6 @@ let mode = "lesson",
 let car,
   training,
   world,
-  cabin,
   ready = false,
   dirty = true,
   brakeLock = false,
@@ -64,9 +62,11 @@ const pressed = new Set(),
 const handledTouches = [];
 const touchPointers = new Map();
 const look = { x: 0, y: 0 };
-const eyes = { yaw: 0, pitch: 0 };
-const frame = { x: 0, y: 0, scale: 1 };
-let targetFrame = { ...frame };
+let desired = headTarget("front",look);
+const eyes = {...desired, lean:desired.lean.clone()};
+const meter = new FrameMeter(touchLayout.matches?1:2);
+const spots = new Map();
+let showStats=false, lastStats=0, projectedKey="";
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 let wheelDrag = null, headDrag = null;
 let touchSteering = 0;
@@ -162,8 +162,9 @@ function resetSession(newMode = mode, newIndex = index) {
   );
   training = new Training(index);
   view = "front";
-  look.x = look.y = eyes.yaw = eyes.pitch = 0;
-  targetFrame = seatFrame(view);
+  look.x = look.y = 0;
+  desired=headTarget(view,look);
+  eyes.yaw=desired.yaw; eyes.pitch=desired.pitch; eyes.zoom=desired.zoom; eyes.lean.copy(desired.lean);
   dirty = true;
   lessonKey = "";
   poseKey = "";
@@ -180,7 +181,7 @@ function setView(next) {
   headDrag = null;
   look.x = glanceDirections[next] ?? 0;
   look.y = 0;
-  targetFrame = seatFrame(next);
+  desired=headTarget(next,look);
   viewport.classList.remove("looking");
   view = next;
   dirty = true;
@@ -194,8 +195,7 @@ function updateView() {
   $("#view-name").textContent = viewNames[view];
   $("#look-hint").textContent = focused ? "แตะภาพเพื่อกลับ" : panned ? "แตะเพื่อมองหน้า" : car.gear === "R" ? "แตะจอกลางดูกล้องถอย" : "ลากเพื่อหันมอง";
   viewport.classList.toggle("inspecting", focused);
-  $("#mirror-hotspots").hidden = focused;
-  $("#cabin-controls").hidden = focused;
+  $("#cabin-controls").hidden = focused && view!=="console";
   $("#leave-view").hidden = !focused;
   $("#inspect-tools").hidden = !focused && !panned;
 }
@@ -692,7 +692,7 @@ function updateUI(force = false) {
     $("#touch-signal-right").setAttribute("aria-pressed", String(car.indicating("right")));
     $("#touch-hazards").setAttribute("aria-pressed", String(car.hazards));
   }
-  for (const [action, on] of Object.entries({ engine: car.engine, parking: car.parking, belt: car.belt, hazards: car.hazards })) {
+  for (const [action, on] of Object.entries({ engine: car.engine, parking: car.parking, belt: car.belt, hazards: car.hazards, "signal-left":car.indicating("left"), "signal-right":car.indicating("right") })) {
     $("#cabin-controls [data-act=" + action + "]").setAttribute("aria-pressed", String(on));
   }
   const display = $("#dash-console");
@@ -1118,6 +1118,12 @@ function handleAction(action) {
     case "mirror":
       cycleMirror();
       break;
+    case "performance":
+      showStats=!showStats;
+      $(".perf-toggle").setAttribute("aria-pressed",String(showStats));
+      $("#frame-stats").hidden=!showStats;
+      lastStats=0;
+      break;
     case "fullscreen":
       void fullscreen();
       break;
@@ -1161,7 +1167,7 @@ function activateButton(el) {
   }
   if (el.dataset.view) {
     if (modal === "equipment") closeModal();
-    setView(el.dataset.view);
+    setView(isCloseup(view) && el.dataset.view===view ? "front" : el.dataset.view);
   }
 }
 document.addEventListener("click", (e) => {
@@ -1226,8 +1232,11 @@ function releasePointer(e) {
   if (headDrag?.id === id) {
     const tapped = e.type === "pointerup" && !headDrag.moved;
     viewport.classList.remove("looking");
+    const control=headDrag.button;
+    if(e.type==="pointerup" && control) handledTouches.push({id,x:e.clientX,y:e.clientY,time:performance.now()});
     headDrag = null;
-    if (tapped && (look.x || look.y)) setView("front");
+    if(tapped && control) activateButton(control);
+    else if (tapped && (isCloseup(view) || look.x || look.y)) setView("front");
   }
   const action = touchActions.get(id);
   if (action) {
@@ -1260,6 +1269,7 @@ window.addEventListener("pointermove", (e) => {
   viewport.classList.add("looking");
   look.x = clamp(headDrag.startX - dx / (headDrag.width * 0.44), -1, 1);
   look.y = clamp(headDrag.startY - dy / (headDrag.height * 0.48), -1, 1);
+  desired=headTarget(view,look);
   updateView();
 }, true);
 
@@ -1291,12 +1301,12 @@ document.addEventListener("pointerdown", (e) => {
     return;
   }
   const button = e.target.closest("button");
-  if (!button) {
-    if (ready && !isCloseup(view) && phase !== "paused" && !dialog.open && !headDrag && viewport.contains(e.target)) {
+  if (!button || button.closest("#seat")) {
+    if (ready && phase !== "paused" && !dialog.open && !headDrag && viewport.contains(e.target)) {
       e.preventDefault();
       const box = viewport.getBoundingClientRect();
       headDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, startX: look.x, startY: look.y,
-        width: box.width, height: box.height, moved: false };
+        width: box.width, height: box.height, moved: false, button };
       captureControl(e);
     }
     return;
@@ -1447,45 +1457,76 @@ touchLayout.addEventListener("change", () => {
 window.addEventListener("orientationchange", backgroundPause);
 
 function buildHotspots() {
-  const bounds = (x, y, w, h) =>
-    `left:${x / 8}%;top:${100 * cabinY(y)}%;width:${w / 8}%;height:${100 * (cabinY(h) - cabinY(0))}%`;
-  $("#mirror-hotspots").innerHTML = Object.entries(glass).map(([name, points]) => {
-    const xs = points.map(([x]) => x), ys = points.map(([, y]) => y);
-    const x = Math.max(0, Math.min(...xs)), y = Math.min(...ys);
-    return `<button class="mirror-hotspot" data-view="${name}" aria-label="ดู${viewNames[name]}" title="${viewNames[name]}" style="${bounds(x, y, Math.min(800, Math.max(...xs)) - x, Math.max(...ys) - y)}"></button>`;
-  }).join("");
-  const controls = [
-    ["hazards", "ไฟฉุกเฉิน", 309, 259, 21, 24],
-    ["engine", "สตาร์ตหรือดับเครื่อง", 240, 379, 38, 26],
-    ["parking", "เบรกมือไฟฟ้า", 282, 379, 38, 26],
-    ["belt", "เข็มขัดนิรภัย", 324, 379, 38, 26],
-  ];
-  $("#cabin-controls").innerHTML =
-    `<div id="cabin-wheel" class="cabin-wheel" role="slider" tabindex="0" aria-label="พวงมาลัยรถ" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0" style="${bounds(372, 196, 320, 358)}"></div>` +
-    `<button id="dash-console" class="cabin-control" data-view="console" aria-label="ดูจอกลางรถ" style="${bounds(screen.x, screen.y, screen.width, screen.height)}"></button>` +
-    controls.map(([action, label, x, y, w, h]) =>
-      `<button data-act="${action}" class="cabin-control" aria-label="${label}" title="${label}" aria-pressed="false" style="${bounds(x, y, w, h)}"></button>`).join("");
+  const labels = {
+    engine: "สตาร์ตหรือดับเครื่อง",
+    parking: "เบรกมือไฟฟ้า",
+    hazards: "ไฟฉุกเฉิน",
+    belt: "เข็มขัดนิรภัย",
+    "gear-next": "เปลี่ยนเกียร์",
+    "signal-left": "ไฟเลี้ยวซ้าย",
+    "signal-right": "ไฟเลี้ยวขวา",
+  };
+  for (const name of ["rear", "left", "right", "console", ...Object.keys(labels), "wheel"]) {
+    const mirror = mirrorViews.includes(name),
+      wheel = name === "wheel";
+    const el = document.createElement(wheel ? "div" : "button");
+    if (wheel) {
+      el.id = "cabin-wheel";
+      el.tabIndex = 0;
+      el.setAttribute("role", "slider");
+      el.setAttribute("aria-valuemin", "-100");
+      el.setAttribute("aria-valuemax", "100");
+      el.setAttribute("aria-valuenow", "0");
+    } else if (mirror || name === "console") el.dataset.view = name;
+    else {
+      el.dataset.act = name;
+      el.setAttribute("aria-pressed", "false");
+    }
+    if (name === "console") el.id = "dash-console";
+    el.className = wheel ? "cabin-wheel" : mirror ? "mirror-hotspot" : "cabin-control";
+    el.title = labels[name] ?? (wheel ? "พวงมาลัยรถ" : viewNames[name]);
+    el.setAttribute("aria-label", el.title);
+    el.hidden = true;
+    $(mirror ? "#mirror-hotspots" : "#cabin-controls").append(el);
+    spots.set(name, el);
+  }
+}
+function projectControls() {
+  const { rig, cockpit } = world;
+  for (const [name, el] of spots) {
+    const xy = projectedFace(cockpit.controls[name], rig.camera);
+    el.hidden = !xy;
+    if (!xy) continue;
+    const xs = xy.map((p) => p[0]),
+      ys = xy.map((p) => p[1]);
+    const x = Math.min(...xs),
+      y = Math.min(...ys),
+      w = Math.max(...xs) - x,
+      h = Math.max(...ys) - y;
+    if (w <= 0 || h <= 0) {
+      el.hidden = true;
+      continue;
+    }
+    Object.assign(el.style, {
+      left: x * 100 + "%",
+      top: y * 100 + "%",
+      width: w * 100 + "%",
+      height: h * 100 + "%",
+      clipPath:
+        name === "wheel"
+          ? "ellipse(50% 50%)"
+          : "polygon(" +
+            xy.map((p) => ((p[0] - x) / w) * 100 + "% " + ((p[1] - y) / h) * 100 + "%").join(",") +
+            ")",
+    });
+  }
 }
 function resize() {
-  if (!world || !cabin) return;
-  const rect = viewport.getBoundingClientRect(),
-    w = Math.max(1, Math.round(rect.width)),
-    h = Math.max(1, Math.round(rect.height));
-  world.resize(w, h);
-  cabin.resize(w, h, Math.min(devicePixelRatio || 1, 1.8, 1900 / w));
+  if (!world) return;
+  const rect = viewport.getBoundingClientRect();
+  world.resize(Math.max(1, Math.round(rect.width)), Math.max(1, Math.round(rect.height)));
+  projectedKey = "";
   dirty = true;
-}
-function updateCloseup(dt) {
-  const blend = headDrag?.moved || reducedMotion.matches ? 1 : 1 - Math.exp(-dt * 14);
-  let moved = false;
-  for (const key of ["x", "y", "scale"]) {
-    const diff = targetFrame[key] - frame[key];
-    if (!diff) continue;
-    frame[key] = Math.abs(diff) < 0.0005 ? targetFrame[key] : frame[key] + diff * blend;
-    moved = true;
-  }
-  if (moved) $("#seat").style.transform = `translate(${frame.x * 100}%, ${frame.y * 100}%) scale(${frame.scale})`;
-  return moved;
 }
 let lastFrame = 0;
 function animate(ms) {
@@ -1493,14 +1534,20 @@ function animate(ms) {
   const time = ms / 1000,
     dt = lastFrame ? Math.min(0.32, time - lastFrame) : 0;
   lastFrame = time;
-  if (!ready || document.hidden) return;
+  if (!ready || document.hidden) {
+    meter.sample(ms, false);
+    return;
+  }
   const driving = phase === "running";
   const advance = driving && (!dialog.open || modal === "equipment");
   const i = inputs();
-  const blend = headDrag?.moved || reducedMotion.matches ? 1 : 1 - Math.exp(-dt * 17);
-  const yaw = look.x * headYawLimit, pitch = -look.y * headPitchLimit;
-  eyes.yaw = Math.abs(yaw - eyes.yaw) < 0.0005 ? yaw : eyes.yaw + (yaw - eyes.yaw) * blend;
-  eyes.pitch = Math.abs(pitch - eyes.pitch) < 0.0005 ? pitch : eyes.pitch + (pitch - eyes.pitch) * blend;
+  const blend = reducedMotion.matches ? 1 : 1 - Math.exp(-Math.min(dt, 0.12) * (headDrag?.moved ? 23 : 14));
+  for (const k of ["yaw", "pitch", "zoom"]) {
+    const diff = desired[k] - eyes[k];
+    eyes[k] = Math.abs(diff) < 0.00025 ? desired[k] : eyes[k] + diff * blend;
+  }
+  if (eyes.lean.distanceToSquared(desired.lean) < 1e-8) eyes.lean.copy(desired.lean);
+  else eyes.lean.lerp(desired.lean, blend);
   const observedView = observedDirection(view, eyes);
   if (advance) {
     let left = dt;
@@ -1541,23 +1588,25 @@ function animate(ms) {
       lastAdvice = sessionTime;
     }
   }
-  const zooming = updateCloseup(dt);
+  const headKey = [eyes.yaw, eyes.pitch, eyes.zoom, eyes.lean.x, eyes.lean.y, eyes.lean.z]
+    .map((n) => n.toFixed(4))
+    .join(",");
+  const aimChanged = headKey !== projectedKey;
+
   const traffic = mode === "lesson" ? training.traffic : null;
   const pedestrian = mode === "lesson" ? training.pedestrian : null;
   const pose = [
     view,
-    eyes.yaw.toFixed(4), eyes.pitch.toFixed(4), car.gear,
+    headKey,
+    car.gear,
     (car.signal || car.hazards) && flashOn(time),
-    traffic?.x.toFixed(2), traffic?.z.toFixed(2), pedestrian?.x.toFixed(2),
+    traffic?.x.toFixed(2),
+    traffic?.z.toFixed(2),
+    pedestrian?.x.toFixed(2),
     car.x.toFixed(3),
     car.z.toFixed(3),
     car.yaw.toFixed(5),
   ].join("|");
-  if (dirty || zooming || pose !== poseKey) {
-    world.setTraffic(traffic, pedestrian);
-    world.render(car, view, time, dirty, eyes, frame);
-    poseKey = pose;
-  }
   const dash = [
     view,
     car.steer.toFixed(3),
@@ -1566,20 +1615,50 @@ function animate(ms) {
     car.gear,
     car.engine,
     car.signal,
-    car.hazards, car.parking, car.belt,
+    car.hazards,
+    car.parking,
+    car.belt,
     car.signal || car.hazards ? flashOn(time) : false,
-    car.x.toFixed(1), car.z.toFixed(1), car.yaw.toFixed(2),
+    car.x.toFixed(1),
+    car.z.toFixed(1),
+    car.yaw.toFixed(2),
   ].join("|");
-  if (dirty || zooming || dash !== cabinKey) {
-    cabin.draw(car, time, frame);
+  const drew = dirty || world.pending || pose !== poseKey || dash !== cabinKey || aimChanged;
+  if (drew) {
+    world.setTraffic(traffic, pedestrian);
+    world.render(car, view, time, dirty, eyes, pose);
+    if (aimChanged) {
+      projectControls();
+      projectedKey = headKey;
+    }
+    viewport.dataset.headYaw = eyes.yaw.toFixed(3);
+    viewport.dataset.headPitch = eyes.pitch.toFixed(3);
+    viewport.dataset.vehiclePose = [car.x, car.z, car.yaw].map((n) => n.toFixed(4)).join(",");
+    poseKey = pose;
+  }
+  if (dirty || dash !== cabinKey) {
     panel.classList.toggle("indicators-lit", Boolean(car.signal || car.hazards) && flashOn(time));
-    const wheelValue = String(Math.round(100 * car.steer / maxRoadSteer));
+    const wheelValue = String(Math.round((100 * car.steer) / maxRoadSteer));
     wheelPad.setAttribute("aria-valuenow", wheelValue);
     $("#cabin-wheel").setAttribute("aria-valuenow", wheelValue);
     wheelRim.style.transform = "rotate(" + car.wheelAngle + "rad)";
     cabinKey = dash;
   }
   dirty = false;
+  if (meter.sample(ms, drew)) {
+    world.setQuality(meter.level);
+    dirty = true;
+  }
+  if (showStats && time - lastStats > 0.35) {
+    const values =
+      meter.ms === null ? "กำลังวัด" : Math.round(1000 / meter.ms) + " FPS · " + meter.ms.toFixed(1) + " ms";
+    $("#frame-stats").textContent =
+      (!drew ? "ภาพนิ่ง" : values) +
+      " · " +
+      qualityLevels[meter.level].name +
+      (world.calls != null ? " · " + world.calls + " calls" : " · Canvas");
+    lastStats = time;
+  }
   if (time - lastUI > 0.1) {
     updateUI();
     lastUI = time;
@@ -1600,13 +1679,12 @@ function firstFrame() {
   world.setTarget(mode === "lesson" ? training.target : null);
   world.setTraffic(mode === "lesson" ? training.traffic : null, mode === "lesson" ? training.pedestrian : null);
   resize();
-  world.render(car, view, 0, true, eyes, frame);
-  cabin.draw(car, 0, frame);
+  world.render(car,view,0,true,eyes,"initial");
+  projectControls();
 }
 async function init() {
   buildHotspots();
   resetSession();
-  cabin = await withLoadTimeout(createCockpit($("#cabin")), "Cockpit");
   const manager = new LoadingManager();
   const loaded = new Promise((resolve) => {
     manager.onLoad = resolve;
@@ -1617,6 +1695,7 @@ async function init() {
     firstFrame();
     viewport.dataset.renderer = "webgl";
   } catch (error) {
+    world?.dispose?.();
     console.warn("DriveLab: switching to Canvas renderer", error);
     $("#startup-detail").textContent = "กำลังเปิดโหมดแสดงผลสำรองสำหรับอุปกรณ์นี้";
     const fresh = document.createElement("canvas");

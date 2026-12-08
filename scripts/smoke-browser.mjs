@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { chromium, webkit } from "playwright";
+import { lessons } from "../src/lessons.js";
+import { Vehicle } from "../src/vehicle.js";
 
 const remote = process.env.DRIVELAB_URL;
+const evidence=process.env.DRIVELAB_EVIDENCE;
+if(evidence) await mkdir(evidence,{recursive:true});
 const url = (remote || "http://127.0.0.1:4173").replace(/\/$/, "");
 const version = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).version;
 const server = remote ? null : spawn(process.execPath, ["node_modules/vite/bin/vite.js", "preview", "--host", "127.0.0.1", "--port", "4173", "--strictPort"], { stdio: "inherit" });
@@ -20,79 +24,109 @@ async function waitForServer() {
   throw new Error("Version " + version + " was not available at " + url);
 }
 
-async function checkHeadLook(page) {
-  // A stationary car makes even a slight movement of the cabin layer measurable.
-  await page.locator(".mode-switch [data-mode=lesson]").click();
-  await page.waitForFunction(() => !document.querySelector("#scene-message").classList.contains("show") &&
-    new DOMMatrix(getComputedStyle(document.querySelector("#seat")).transform).a === 1);
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  const cabin = page.locator("#cabin"), monitor = page.locator("#dash-console");
-  const dashboard = await cabin.evaluateHandle(canvas => canvas.toDataURL());
-  const bounds = await monitor.boundingBox();
-  const box = await page.locator("#viewport").boundingBox();
-  const clip = { x: box.x + box.width * 0.41, y: box.y + box.height * 0.27,
-    width: box.width * 0.18, height: box.height * 0.15 };
-  const sampleRoad = async () => {
-    const screenshot = await page.screenshot({ clip });
-    return page.evaluate(async encoded => {
-      const frame = new Image();
-      frame.src = "data:image/png;base64," + encoded;
-      await frame.decode();
-      const sample = document.createElement("canvas");
-      sample.width = 48;
-      sample.height = 24;
-      const ctx = sample.getContext("2d");
-      ctx.drawImage(frame, 0, 0, sample.width, sample.height);
-      return Array.from(ctx.getImageData(0, 0, sample.width, sample.height).data);
-    }, screenshot.toString("base64"));
-  };
-  const road = await sampleRoad();
-  // Ignore small rasterization differences and wait for the compositor to show the new view.
-  const expectRoad = async (matches, message) => {
-    const deadline = Date.now() + 10000;
-    let difference;
-    do {
-      const current = await sampleRoad();
-      difference = current.reduce((total, value, i) => total + Math.abs(value - road[i]), 0) / road.length;
-      if (matches ? difference < 3 : difference > 7) return;
-    } while (Date.now() < deadline);
-    assert.fail(message + " (mean pixel difference " + difference.toFixed(2) + ")");
-  };
-  const parked = async () => {
-    assert.ok(await cabin.evaluate((canvas, initial) => canvas.toDataURL() === initial, dashboard),
-      "Looking around must leave every dashboard pixel in place");
-    assert.deepEqual(await monitor.boundingBox(), bounds, "The physical controls must stay aligned");
-    assert.equal(await page.locator("#cabin-wheel").getAttribute("aria-valuenow"), "0");
-  };
-  const x = box.x + box.width * 0.59, y = box.y + box.height * 0.32;
-  for (const [dx, dy] of [[-0.26, 0], [0, 0.24]]) {
-    await page.mouse.move(x, y);
-    await page.mouse.down();
-    await page.mouse.move(x + box.width * dx, y + box.height * dy, { steps: 5 });
-    await page.mouse.up();
-    assert.equal(await page.locator("#look-hint").innerText(), "แตะเพื่อมองหน้า");
-    await expectRoad(false, "Dragging should rotate the outside view");
-    await parked();
-    await page.mouse.click(x, y);
-    assert.equal(await page.locator("#look-hint").innerText(), "ลากเพื่อหันมอง");
-    await expectRoad(true, "Returning from a drag should restore the original road heading");
-  }
-  for (const key of ["j", "l"]) {
-    await page.keyboard.press(key);
-    await expectRoad(false, "A shoulder check should rotate the eye camera");
-    await parked();
-  }
-  await page.keyboard.press("k");
-  await expectRoad(true, "Recentring should restore the original road heading");
-  await dashboard.dispose();
+async function pose(page, yaw, pitch) {
+  await page.waitForFunction(
+    ([y, p]) => {
+      const v = document.querySelector("#viewport").dataset;
+      return (
+        Math.abs(Number(v.headYaw) - y) < 0.025 && (p === null || Math.abs(Number(v.headPitch) - p) < 0.025)
+      );
+    },
+    [yaw, pitch ?? null],
+  );
 }
-
+async function drag(page, dx, dy) {
+  const b = await page.locator("#viewport").boundingBox(),
+    x = b.x + b.width * 0.53,
+    y = b.y + b.height * 0.34;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + b.width * dx, y + b.height * dy, { steps: 5 });
+  await page.mouse.up();
+}
+async function snapshot(page, name, save) {
+  const png = await page
+    .locator("#viewport")
+    .screenshot({ ...(save && evidence ? { path: evidence + "/" + name + ".png" } : {}) });
+  return page.evaluate(async (encoded) => {
+    const img = new Image();
+    img.src = "data:image/png;base64," + encoded;
+    await img.decode();
+    const c = document.createElement("canvas");
+    c.width = 80;
+    c.height = 44;
+    const ctx = c.getContext("2d");
+    ctx.drawImage(img, 0, 0, 80, 44);
+    return Array.from(ctx.getImageData(0, 0, 80, 44).data);
+  }, png.toString("base64"));
+}
+function difference(a, b, row = 0) {
+  let sum = 0,
+    n = 0;
+  for (let i = 80 * 4 * row; i < a.length; i++)
+    if (i % 4 !== 3) {
+      sum += Math.abs(a[i] - b[i]);
+      n++;
+    }
+  return sum / n;
+}
+async function checkHeadLook(page, save) {
+  const v = page.locator("#viewport"),
+    monitor = page.locator("#dash-console"),
+    hud = page.locator(".view-header");
+  await page.locator(".mode-switch [data-mode=lesson]").click();
+  await pose(page, 0, -0.192);
+  const spawn = new Vehicle(lessons[0].setup);
+  await page.waitForFunction(
+    (expected) =>
+      document.querySelector("#viewport").dataset.vehiclePose === expected &&
+      !document.querySelector("#scene-message").classList.contains("show"),
+    [spawn.x, spawn.z, spawn.yaw].map((n) => n.toFixed(4)).join(","),
+  );
+  const initialPose = await v.getAttribute("data-vehicle-pose"),
+    bounds = await monitor.boundingBox(),
+    hudBox = await hud.boundingBox();
+  const base = await snapshot(page, "front", save);
+  for (const [name, dx, dy, yaw, pitch, key] of [
+    ["left", 0.24, 0, -1.219, -0.192],
+    ["right", -0.24, 0, 1.219, -0.192],
+    ["down", 0, -0.3, 0, -0.868],
+    ["up", 0, 0.3, 0, 0.441],
+    ["blind-left", 0, 0, -2.234, -0.192, "j"],
+    ["blind-right", 0, 0, 2.234, -0.192, "l"],
+  ]) {
+    if (key) await page.keyboard.press(key);
+    else await drag(page, dx, dy);
+    await pose(page, yaw, pitch);
+    assert.equal(await v.getAttribute("data-vehicle-pose"), initialPose);
+    assert.equal(await page.locator("#steering-pad").getAttribute("aria-valuenow"), "0");
+    assert.deepEqual(await hud.boundingBox(), hudBox);
+    assert.notDeepEqual(await monitor.boundingBox(), bounds, "The projected console follows the camera");
+    assert.ok(
+      difference(base, await snapshot(page, name, save), 25) > 10,
+      "Cabin pixels must change in " + name,
+    );
+    // The user can recenter with one tap, including after a shoulder check.
+    if (name === "left") {
+      const r = await v.boundingBox();
+      await page.mouse.click(r.x + r.width * 0.52, r.y + r.height * 0.32);
+    } else await page.keyboard.press("k");
+    await pose(page, 0, -0.192);
+  }
+  assert.ok(
+    difference(base, await snapshot(page, "returned", false)) < 9,
+    "The entire parked scene returns to its original orientation",
+  );
+}
 async function checkPracticalLessons(page) {
-  for (const [index, title] of [[2, "เลี้ยวซ้ายเข้าทางแยก"], [7, "เลี้ยวขวาให้ทางรถสวน"], [8, "ให้ทางคนข้ามทางม้าลาย"]]) {
+  for (let index = 0; index < 9; index++) {
     await page.locator("nav [data-nav=lessons]").click();
-    assert.equal(await page.locator("#dialog [data-lesson]").count(), 9);
-    await page.locator('#dialog [data-lesson="' + index + '"]').click();
-    assert.equal(await page.locator("#lesson-panel h2").innerText(), title);
+    const buttons = page.locator("#dialog [data-lesson]");
+    assert.equal(await buttons.count(), 9);
+    const card = buttons.nth(index),
+      label = await card.innerText();
+    await card.click();
+    assert.ok(label.includes(await page.locator("#lesson-panel h2").innerText()));
     await page.locator("#lesson-panel [data-act=start]").click();
     assert.equal(await page.locator("#system-status").textContent(), "กำลังฝึกขับ");
   }
@@ -101,15 +135,64 @@ async function checkPracticalLessons(page) {
   assert.ok(await page.locator("#dialog").getByText("รถสองล้อข้างคัน", { exact: true }).isVisible());
   await page.keyboard.press("Escape");
 }
+async function sampleMovingFrames(page, name, renderer) {
+  const measured = await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const samples = [];
+        let start = 0,
+          previous = 0;
+        const world = document.querySelector("#world");
+        function tick(now) {
+          if (!start) start = now;
+          if (previous && now - start > 800) samples.push(now - previous);
+          previous = now;
+          if (now - start < 3200 || samples.length < 4) {
+            requestAnimationFrame(tick);
+            return;
+          }
+          samples.sort((a, b) => a - b);
+          const mean = samples.reduce((a, b) => a + b, 0) / samples.length;
+          resolve({
+            frames: samples.length,
+            fps: +(1000 / mean).toFixed(1),
+            meanMs: +mean.toFixed(1),
+            p95Ms: +samples[Math.ceil(samples.length * 0.95) - 1].toFixed(1),
+            width: world.width,
+            height: world.height,
+          });
+        }
+        requestAnimationFrame(tick);
+      }),
+  );
+  console.log(name + " moving (" + renderer + "): " + JSON.stringify(measured));
+  if (evidence)
+    await writeFile(
+      evidence + "/" + name.replaceAll(" ", "-") + "-timing.json",
+      JSON.stringify({ renderer, ...measured }, null, 2),
+    );
+}
 
-async function smoke(name, engine, launch, viewport, { forceCanvas = false, path = "/", selfContained = true } = {}) {
+async function smoke(
+  name,
+  engine,
+  launch,
+  viewport,
+  { forceCanvas = false, path = "/", selfContained = true } = {},
+) {
   const browser = await engine.launch(launch);
   try {
-    const page = await browser.newPage({ viewport, hasTouch: name !== "desktop" });
-    const errors = [], scripts = [], failed = [];
-    page.on("pageerror", error => errors.push(error.message));
-    page.on("request", request => { if (request.resourceType() === "script") scripts.push(request.url()); });
-    page.on("requestfailed", request => { if (["script", "image"].includes(request.resourceType())) failed.push(request.url()); });
+    const page = await browser.newPage({ viewport, hasTouch: false });
+    const errors = [],
+      scripts = [],
+      failed = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("request", (request) => {
+      if (request.resourceType() === "script") scripts.push(request.url());
+    });
+    page.on("requestfailed", (request) => {
+      if (["script", "image"].includes(request.resourceType())) failed.push(request.url());
+    });
     await page.goto(url + path + "?v=" + version, { waitUntil: "domcontentloaded", timeout: 60000 });
     await page.locator("#viewport.scene-ready").waitFor({ timeout: 60000 });
     assert.equal(await page.locator("#startup-status").isHidden(), true);
@@ -117,68 +200,117 @@ async function smoke(name, engine, launch, viewport, { forceCanvas = false, path
     const renderer = await page.locator("#viewport").getAttribute("data-renderer");
     assert.ok(["webgl", "canvas"].includes(renderer));
     if (forceCanvas) assert.equal(renderer, "canvas");
+    if (name === "desktop") assert.equal(renderer, "webgl", "The WebGL path must render a real frame");
     await page.keyboard.press("b");
     assert.equal(await page.locator("#system-status").textContent(), "กำลังฝึกขับ");
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#system-status").textContent(), "พักการฝึก");
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#system-status").textContent(), "กำลังฝึกขับ");
-    // Focus stays within the cockpit, and a tap on the scene exits every mirror.
     await page.locator(".mode-switch [data-mode=free]").click();
-    for (const view of ["rear", "left", "right"]) {
-      await page.locator('#mirror-hotspots [data-view="' + view + '"]').click();
-      await page.waitForFunction(v => document.querySelector("#viewport").dataset.view === v &&
-        new DOMMatrix(getComputedStyle(document.querySelector("#seat")).transform).a > 1.5, view);
-      const cabinVisible = await page.locator("#cabin").evaluate(canvas => {
-        const ctx = canvas.getContext("2d");
-        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-        for (let i = 3; i < pixels.length; i += 400) if (pixels[i] > 200) return true;
-        return false;
-      });
-      assert.ok(cabinVisible, "A focused mirror should still show its housing and cabin");
-      await page.locator("#leave-view").click({ position: { x: 150, y: 70 } });
-      await page.waitForFunction(() => document.querySelector("#viewport").dataset.view === "front" &&
-        new DOMMatrix(getComputedStyle(document.querySelector("#seat")).transform).a < 1.01);
+    const v = page.locator("#viewport");
+    for (const [view, turn] of [
+      ["rear", 0],
+      ["left", 0.17],
+      ["right", -0.12],
+    ]) {
+      if (turn) {
+        await drag(page, turn, 0);
+        await pose(page, (-turn / 0.44) * 2.234);
+      }
+      const mirror = page.locator('#mirror-hotspots [data-view="' + view + '"]');
+      await mirror.click();
+      await page.waitForFunction((v) => document.querySelector("#viewport").dataset.view === v, view);
+      await page.waitForFunction((v) => {
+        const r = document.querySelector('#mirror-hotspots [data-view="' + v + '"]').getBoundingClientRect();
+        const b = document.querySelector("#viewport").getBoundingClientRect();
+        return Math.abs(r.x + r.width / 2 - b.x - b.width / 2) < b.width * 0.06 && r.width < b.width * 0.72;
+      }, view);
+      if (name === "desktop") await snapshot(page, "mirror-" + view, true);
+      await mirror.click();
+      await pose(page, 0, -0.192);
     }
-    const hazard = page.locator('#cabin-controls [data-act="hazards"]');
-    await hazard.click();
-    assert.equal(await hazard.getAttribute("aria-pressed"), "true");
-    await page.keyboard.press("v");
-    assert.equal(await hazard.getAttribute("aria-pressed"), "false");
+    const key = (name) => page.locator('#cabin-controls [data-act="' + name + '"]');
+    // Actuate switches at the projected faces on the actual mesh.
+    await key("hazards").click();
+    assert.equal(await key("hazards").getAttribute("aria-pressed"), "true");
+    await key("hazards").click();
+    assert.equal(await key("hazards").getAttribute("aria-pressed"), "false");
+    for (const ctl of ["engine", "belt"]) {
+      await key(ctl).click();
+      assert.equal(await key(ctl).getAttribute("aria-pressed"), "false");
+    }
+    await key("belt").click();
     await page.keyboard.down("s");
-    await page.keyboard.press("2");
+    await key("engine").click();
+    assert.equal(await key("engine").getAttribute("aria-pressed"), "true");
+    for (const ctl of ["signal-left", "signal-right"]) {
+      await key(ctl).click();
+      assert.equal(await key(ctl).getAttribute("aria-pressed"), "true");
+    }
+    await page.keyboard.press("x");
+    await key("parking").click();
+    assert.equal(await key("parking").getAttribute("aria-pressed"), "false");
+    await drag(page, 0, -0.3);
+    await pose(page, 0, -0.868);
+    await key("gear-next").click();
     assert.equal(await page.locator("#dash-console").getAttribute("data-camera"), "rear");
-    assert.equal(await page.locator("#viewport").getAttribute("data-view"), "front");
-    await page.locator("#dash-console").click();
-    assert.equal(await page.locator("#viewport").getAttribute("data-view"), "console");
     await page.keyboard.press("k");
-    await page.keyboard.press("h");
-    await page.waitForFunction(() => new DOMMatrix(getComputedStyle(document.querySelector("#seat")).transform).a === 1 &&
-      !document.querySelector("#scene-message").classList.contains("show"));
-    // Sample just the road video while stopped in R on either renderer. Only
-    // the vehicle pose changes between these two frames.
-    const monitor = await page.locator("#dash-console").boundingBox();
-    const clip = { x: monitor.x + monitor.width * 0.2, y: monitor.y + monitor.height * 0.32,
-      width: monitor.width * 0.6, height: monitor.height * 0.45 };
-    const before = await page.screenshot({ clip });
+    await pose(page, 0, -0.192);
+    await page.locator("#dash-console").click();
+    await page.waitForFunction(() => document.querySelector("#viewport").dataset.view === "console");
+    await page.waitForFunction(() => Number(document.querySelector("#viewport").dataset.headPitch) < -0.38);
+    const screen = await page.locator("#dash-console").boundingBox();
+    const clip = {
+      x: screen.x + screen.width * 0.19,
+      y: screen.y + screen.height * 0.3,
+      width: screen.width * 0.6,
+      height: screen.height * 0.53,
+    };
+    await page.waitForTimeout(550);
+    const straight = await page.screenshot({ clip });
+    await page.keyboard.down("d");
+    await page.waitForFunction(
+      () => Number(document.querySelector("#steering-pad").getAttribute("aria-valuenow")) > 70,
+    );
+    assert.notDeepEqual(await page.screenshot({ clip }), straight, "Reverse guidelines must move while parked");
+    await page.keyboard.up("d");
+    await page.waitForFunction(
+      () => document.querySelector("#steering-pad").getAttribute("aria-valuenow") === "0",
+    );
+    if (name === "desktop") await snapshot(page, "reverse-console", true);
+    await page.locator(".perf-toggle").click();
+    const parked = await v.getAttribute("data-vehicle-pose");
     await page.keyboard.up("s");
     await page.keyboard.down("w");
     await page.waitForFunction(() => Number(document.querySelector("#speed").textContent) >= 5);
+    assert.notEqual(await v.getAttribute("data-vehicle-pose"), parked);
+    assert.notDeepEqual(
+      await page.screenshot({ clip }),
+      straight,
+      "Rear camera image must change with vehicle motion",
+    );
+    await page.keyboard.press("j");
+    await pose(page, -2.234);
+    await page.waitForFunction(() => /FPS.*ms/.test(document.querySelector("#frame-stats").textContent));
+    await sampleMovingFrames(page, name, renderer);
     await page.keyboard.up("w");
     await page.keyboard.down("s");
     await page.waitForFunction(() => Number(document.querySelector("#speed").textContent) === 0);
-    await page.waitForTimeout(250);
-    assert.notDeepEqual(await page.screenshot({ clip }), before, "The live rear image should move with the car");
     await page.keyboard.press("1");
     await page.keyboard.up("s");
+    await page.keyboard.press("k");
     assert.equal(await page.locator("#dash-console").getAttribute("data-camera"), "map");
-    await checkHeadLook(page);
+    await page.locator(".perf-toggle").click();
+    await checkHeadLook(page, name === "desktop");
     if (name === "desktop") await checkPracticalLessons(page);
     assert.deepEqual(errors, []);
     assert.deepEqual(failed, []);
     if (selfContained) assert.deepEqual(scripts, [], "Main page must not request external scripts");
     console.log(name + ": ready, input, pause/resume passed (" + renderer + ") at " + url + path);
-  } finally { await browser.close(); }
+  } finally {
+    await browser.close();
+  }
 }
 async function missingModuleRecovery() {
   const browser = await chromium.launch();
@@ -266,7 +398,8 @@ async function touchCockpit(name, engine, size, launch = {}, realTouch = false) 
     await pointer("#viewport", "pointermove", 51, 0.24, true, 0.4);
     await pointer("#viewport", "pointerup", 51, 0.24, true, 0.4);
     assert.equal(await page.locator("#look-hint").innerText(), "แตะเพื่อมองหน้า");
-    assert.deepEqual(await page.locator("#dash-console").boundingBox(), dashBox);
+    await page.waitForFunction(()=>Number(document.querySelector("#viewport").dataset.headYaw)>1);
+    assert.notDeepEqual(await page.locator("#dash-console").boundingBox(), dashBox);
     await tap("#inspect-tools [data-view=front]");
     await pointer(".touch-brake", "pointerdown", 23, 0.5, true);
     await pointer('.touch-gears [data-act="gear-D"]', "pointerdown", 24);
@@ -329,6 +462,19 @@ async function touchCockpit(name, engine, size, launch = {}, realTouch = false) 
         { x: w.x + w.width * 1.08, y: w.y + w.height * .9, id: 1 },
         { x: g.x - 16, y: g.y + g.height / 2, id: 2 },
       ] });
+      const road=await page.locator("#viewport").boundingBox();
+      const hands=[
+        {x:w.x+w.width*1.08,y:w.y+w.height*.9,id:1},{x:g.x-16,y:g.y+g.height/2,id:2},
+        {x:road.x+road.width*.57,y:road.y+road.height*.32,id:3}];
+      await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:hands});
+      hands[2].x-=road.width*.21;
+      await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:hands});
+      await page.waitForFunction(()=>Number(document.querySelector("#viewport").dataset.headYaw)>.6 &&
+        Number(document.querySelector("#steering-pad").getAttribute("aria-valuenow"))>5 && document.querySelector(".touch-gas").classList.contains("pressed"));
+      const brake=await page.locator(".touch-brake").boundingBox();
+      hands.push({x:brake.x+brake.width*.5,y:brake.y+brake.height*.5,id:4});
+      await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:hands});
+      await page.waitForFunction(()=>document.querySelector(".touch-brake").classList.contains("pressed"));
       await page.waitForTimeout(850);
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
       await page.waitForFunction(() => !document.querySelector(".touch-gas").classList.contains("pressed")
@@ -348,15 +494,59 @@ async function touchCockpit(name, engine, size, launch = {}, realTouch = false) 
   } finally { await browser.close(); }
 }
 
+async function portraitRotation() {
+  const portrait = await webkit.launch();
+  try {
+    const p = await portrait.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    await p.goto(url);
+    await p.locator("#viewport.scene-ready").waitFor({ timeout: 60000 });
+    for (const size of [
+      { width: 390, height: 844 },
+      { width: 844, height: 390 },
+      { width: 390, height: 844 },
+    ]) {
+      await p.setViewportSize(size);
+      assert.ok(
+        (await p.locator("#steering-pad").isVisible()) && (await p.locator(".touch-brake").isVisible()),
+      );
+      await p.keyboard.press("j");
+      await pose(p, -2.234);
+      await p.keyboard.press("k");
+      await pose(p, 0);
+      assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    }
+    console.log("WebKit phone portrait/landscape rotation passed");
+  } finally {
+    await portrait.close();
+  }
+}
+
+const chromium3D = { args: ["--enable-unsafe-swiftshader"] };
+const desktop = { width: 1280, height: 800 };
+const suites = {
+  chromium: () => smoke("desktop", chromium, chromium3D, desktop),
+  canvas: () =>
+    smoke("Canvas fallback", chromium, { args: ["--disable-webgl"] }, desktop, { forceCanvas: true }),
+  webkit: () => smoke("tablet WebKit", webkit, {}, { width: 1024, height: 768 }),
+  ipad: () => touchCockpit("iPad WebKit landscape", webkit, { width: 1366, height: 1024 }),
+  phone: () =>
+    touchCockpit("phone Chromium landscape", chromium, { width: 844, height: 390 }, chromium3D, true),
+  portrait: portraitRotation,
+  async packaging() {
+    if (remote) return;
+    await smoke("alternate Vite entry", chromium, chromium3D, desktop, {
+      path: "/standard.html",
+      selfContained: false,
+    });
+    await missingModuleRecovery();
+  },
+};
 try {
   await waitForServer();
-  await smoke("desktop", chromium, { args: ["--enable-unsafe-swiftshader"] }, { width: 1280, height: 800 });
-  await smoke("Canvas fallback", chromium, { args: ["--disable-webgl"] }, { width: 844, height: 390 }, { forceCanvas: true });
-  await smoke("tablet WebKit", webkit, {}, { width: 1024, height: 768 });
-  await touchCockpit("iPad WebKit landscape", webkit, { width: 1366, height: 1024 });
-  await touchCockpit("phone Chromium landscape", chromium, { width: 844, height: 390 }, { args: ["--enable-unsafe-swiftshader"] }, true);
-  if (!remote) {
-    await smoke("alternate Vite entry", chromium, { args: ["--enable-unsafe-swiftshader"] }, { width: 1280, height: 800 }, { path: "/standard.html", selfContained: false });
-    await missingModuleRecovery();
+  for (const name of process.argv.length > 2 ? process.argv.slice(2) : Object.keys(suites)) {
+    if (!Object.hasOwn(suites, name)) throw new Error("Unknown browser suite " + name);
+    await suites[name]();
   }
-} finally { server?.kill(); }
+} finally {
+  server?.kill();
+}

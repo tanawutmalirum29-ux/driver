@@ -1,7 +1,10 @@
 import { assetUrl } from "./assets.js";
 // Perspective renderer for devices that cannot create a WebGL2 context.
 import { cones, roads, targets, crosswalkPaint, pedestrianStride } from "./course.js";
-import { cameraMounts, displaySurfaces, cabinY } from "./cabin-layout.js";
+import { CanvasTexture, PerspectiveCamera, Vector3 } from "three";
+import { createDriverRig, projectedFace, reflectCamera, setBackupCamera } from "./cabin-layout.js";
+import { createCockpit } from "./cockpit.js";
+import { softwareCabin } from "./software-cabin.js";
 
 export async function createFallback(canvas) {
   const ctx = canvas.getContext("2d");
@@ -35,29 +38,17 @@ export async function createFallback(canvas) {
     [10, -32, 8.3],
     [-11, -58, 10],
   );
-  function paint(car, view, x, y, vw, vh, mirrored, eyes, frame) {
+  function paint(ctx,car,camera,vw,vh,ownFlank=false) {
     ctx.save();
-    ctx.beginPath();
-    ctx.rect(x, y, vw, vh);
-    ctx.clip();
-    ctx.translate(x, y);
-    if (mirrored) {
-      ctx.translate(vw, 0);
-      ctx.scale(-1, 1);
-    }
-    const mount = cameraMounts[view];
-    const yaw = car.yaw + mount.yaw + (eyes?.yaw ?? 0);
-    const pitch = mount.pitch + (eyes?.pitch ?? 0);
-    const sn = Math.sin(yaw), cs = Math.cos(yaw);
-    const cp = Math.cos(pitch), sp = Math.sin(pitch);
-    const scale = frame?.scale ?? 1;
-    const focal = scale * vw / (2 * Math.tan(mount.fov * Math.PI / 360));
-    const centreY = vh * (0.5 + (frame?.y ?? 0) - mount.shift * scale / 2);
-    const centreX = vw * (0.5 + (frame?.x ?? 0));
-    const horizon = centreY + focal * Math.tan(pitch);
-    const bodyCos = Math.cos(car.yaw), bodySin = Math.sin(car.yaw);
-    const eyeX = car.x + mount.side * bodyCos + mount.ahead * bodySin;
-    const eyeZ = car.z + mount.side * bodySin - mount.ahead * bodyCos;
+    ctx.fillStyle="#bbcbd1";
+    ctx.fillRect(0,0,vw,vh);
+    const direction=camera.getWorldDirection(new Vector3());
+    const yaw=Math.atan2(direction.x,-direction.z), cs=Math.cos(yaw);
+    const pitch=Math.asin(direction.y), projection=camera.projectionMatrix.elements;
+    const focal=vw*projection[0]/2, focalY=vh*projection[5]/2;
+    const centreX=vw*(1-projection[8])/2, centreY=vh*(1+projection[9])/2;
+    const horizon=centreY+focalY*Math.tan(pitch);
+    const eye=camera.getWorldPosition(new Vector3()), eyeX=eye.x,eyeZ=eye.z;
     const panoramaWidth = focal * 2 * Math.PI,
       panoramaHeight = panoramaWidth * 0.5;
     const scroll = (((yaw / (2 * Math.PI) + 0.32) % 1) + 1) % 1;
@@ -71,27 +62,25 @@ export async function createFallback(canvas) {
         panoramaHeight,
       );
     const toCamera = ([wx, wy, wz]) => {
-      const dx = wx - eyeX,
-        dz = wz - eyeZ;
-      const forward = dx * sn - dz * cs;
-      const up = wy - mount.height;
-      return [dx * cs + dz * sn, up * cp - forward * sp, forward * cp + up * sp];
+      const e=camera.matrixWorldInverse.elements;
+      return [e[0]*wx+e[4]*wy+e[8]*wz+e[12], e[1]*wx+e[5]*wy+e[9]*wz+e[13],
+        -(e[2]*wx+e[6]*wy+e[10]*wz+e[14])];
     };
     const project = (p) => [
       centreX + (focal * p[0]) / p[2],
-      centreY - (focal * p[1]) / p[2],
+      centreY - (focalY * p[1]) / p[2],
     ];
     function poly(points, color) {
       const p = points.map(toCamera),
         out = [];
       p.forEach((v, i) => {
         const u = p[(i + p.length - 1) % p.length],
-          hit = v[2] > 0.12 !== u[2] > 0.12;
+          hit = v[2] > camera.near !== u[2] > camera.near;
         if (hit) {
-          const t = (0.12 - u[2]) / (v[2] - u[2]);
-          out.push([u[0] + (v[0] - u[0]) * t, u[1] + (v[1] - u[1]) * t, 0.12]);
+          const t = (camera.near - u[2]) / (v[2] - u[2]);
+          out.push([u[0] + (v[0] - u[0]) * t, u[1] + (v[1] - u[1]) * t, camera.near]);
         }
-        if (v[2] > 0.12) out.push(v);
+        if (v[2] > camera.near) out.push(v);
       });
       if (out.length < 3) return;
       ctx.fillStyle = color;
@@ -141,7 +130,8 @@ export async function createFallback(canvas) {
       { x: 23, z: -12, kind: "school" },
     ];
     if (pedestrian) objects.push({ ...pedestrian, kind: "pedestrian" });
-    if (traffic) objects.push({ ...traffic, kind: "sedan" });
+    objects.push({ ...(traffic ?? {x:23,z:5.7,yaw:1.22}), kind:"sedan" });
+    if(ownFlank) objects.push({x:car.x,z:car.z,yaw:car.yaw,kind:"sedan"});
     objects.forEach((o) => (o.p = toCamera([o.x, 0, o.z])));
     objects.sort((a, b) => b.p[2] - a.p[2]);
     for (const o of objects) {
@@ -273,12 +263,52 @@ export async function createFallback(canvas) {
     }
     ctx.restore();
   }
+  const rig = createDriverRig(),
+    cockpit = createCockpit({ software: true }),
+    draw = softwareCabin(),
+    drawRear = softwareCabin();
+  rig.body.add(cockpit.root);
+  const feedCam = new PerspectiveCamera(60, 1, 0.04, 450);
+  const feeds = Object.entries({ ...cockpit.mirrors, backup: cockpit.display }).map(([name, face]) => {
+    const image = document.createElement("canvas");
+    image.width = name === "backup" ? 240 : 160;
+    image.height = Math.round((image.width * face.userData.height) / face.userData.width);
+    const texture = new CanvasTexture(image);
+    if (name !== "backup") face.material.map = texture;
+    return {
+      name,
+      face,
+      image,
+      texture,
+      ctx: image.getContext("2d", { willReadFrequently: true }),
+      last: -Infinity,
+      seen: false,
+    };
+  });
+  const backup = feeds.find((f) => f.name === "backup");
+  let level = 1,
+    lastPose = "",
+    pending = false;
+  function resize(width, height) {
+    w = width;
+    h = height;
+    const scale = Math.min(1, [440, 600, 760][level] / Math.max(w, h));
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+  }
   return {
-    resize(width, height) {
-      w = width;
-      h = height;
-      canvas.width = w;
-      canvas.height = h;
+    rig,
+    cockpit,
+    resize,
+    get pending() {
+      return pending;
+    },
+    get calls() {
+      return null;
+    },
+    setQuality(value) {
+      level = value;
+      resize(w, h);
     },
     setTarget(value) {
       target = value;
@@ -287,34 +317,39 @@ export async function createFallback(canvas) {
       traffic = value;
       pedestrian = walker;
     },
-    render(car, view, time, force, eyes, frame) {
-      paint(car, "front", 0, 0, w, h, false, eyes, frame);
-      for (const [name, p] of Object.entries(displaySurfaces)) {
-        if (name === "backup" && car.gear !== "R") continue;
-        const points = p.map(([a, b]) => [
-          (0.5 + frame.x + (a / 800 - 0.5) * frame.scale) * w,
-          (0.5 + frame.y + (cabinY(b) - 0.5) * frame.scale) * h,
-        ]);
-        const xx = points.map((q) => q[0]),
-          yy = points.map((q) => q[1]);
-        ctx.save();
-        ctx.beginPath();
-        points.forEach(([a, b], i) =>
-          i ? ctx.lineTo(a, b) : ctx.moveTo(a, b),
-        );
-        ctx.closePath();
-        ctx.clip();
-        paint(
-          car,
-          name,
-          Math.min(...xx),
-          Math.min(...yy),
-          Math.max(...xx) - Math.min(...xx),
-          Math.max(...yy) - Math.min(...yy),
-          true,
-        );
-        ctx.restore();
+    render(car, view, time, force, eyes, sceneKey) {
+      rig.update(car, eyes, w / h);
+      cockpit.update(car, time, backup.texture);
+      cockpit.root.updateWorldMatrix(false, true);
+      pending = false;
+      for (const f of feeds) {
+        const visible = (f !== backup || car.gear === "R") && projectedFace(f.face, rig.camera) !== null;
+        if (!visible) {
+          f.seen = false;
+          continue;
+        }
+        if (force || sceneKey !== lastPose) f.stale = true;
+        if (f.seen && !f.stale) continue;
+        if (!force && f.seen && time - f.last < (f === backup || view === f.name ? 0.08 : 0.16)) {
+          pending = true;
+          continue;
+        }
+        if (f === backup) setBackupCamera(feedCam, rig.body, f.image.width / f.image.height);
+        else if (!reflectCamera(feedCam, rig.camera, f.face)) continue;
+        paint(f.ctx, car, feedCam, f.image.width, f.image.height, f.name === "left" || f.name === "right");
+        if (f.name === "rear") {
+          for (const mirror of Object.values(cockpit.mirrors)) mirror.visible = false;
+          drawRear(f.ctx, cockpit.root, feedCam, f.image.width, f.image.height);
+          for (const mirror of Object.values(cockpit.mirrors)) mirror.visible = true;
+        }
+        f.texture.needsUpdate = true;
+        f.seen = true;
+        f.stale = false;
+        f.last = time;
       }
+      lastPose = sceneKey;
+      paint(ctx, car, rig.camera, canvas.width, canvas.height);
+      draw(ctx, cockpit.root, rig.camera, canvas.width, canvas.height);
     },
   };
 }

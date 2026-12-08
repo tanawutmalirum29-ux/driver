@@ -680,7 +680,7 @@
 }
 .touch-layout .view-header { top: var(--hud-top, 8px); }
 @media (orientation: landscape) {
-  .touch-layout { --wheel-size: clamp(84px, 20dvh, 166px); }
+  .touch-layout { --wheel-size: clamp(96px, 23dvh, 194px); }
   .touch-layout .page-lead { margin: 3px 0 4px; }
   .touch-layout #screen-panel {
     display: grid;
@@ -764,7 +764,7 @@
   .touch-layout .scene-message { bottom: calc(var(--wheel-size) + 14px); }
 }
 @media (orientation: landscape) and (max-height: 620px) {
-  .touch-layout { --wheel-size: clamp(76px, 22dvh, 120px); }
+  .touch-layout { --wheel-size: clamp(86px, 24dvh, 132px); }
   .touch-layout .masthead { height: calc(43px + env(safe-area-inset-top)); }
   .touch-layout .page-lead { position: absolute; margin: 0; top: calc(4px + env(safe-area-inset-top)); left: 46%; transform: translateX(-50%); z-index: 3; }
   .touch-layout .page-lead .title-block { display: none; }
@@ -840,7 +840,7 @@
     min-height: 130px;
   }
   .touch-layout #screen-panel .touch-controls { flex: 1 1 auto; }
-  .touch-layout { --wheel-size: clamp(90px, min(37vw, 22dvh), 190px); }
+  .touch-layout { --wheel-size: clamp(100px, min(39vw, 24dvh), 200px); }
 }
 
 .touch-layout #screen-panel.indicators-lit .turn-switch[aria-pressed="true"] {

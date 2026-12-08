@@ -112,6 +112,8 @@ npm run dev
 
 เมื่อ deploy สำเร็จ ให้เปิด URL workers.dev ที่ Cloudflare แสดง และตรวจ `/version.json` ว่าตรงกับรุ่นปัจจุบัน การ push เข้า main จะ deploy ใหม่เมื่อเชื่อม Git integration แล้ว หากต้องการใช้ Pages แทน ให้ตั้ง build เป็น `npm run build` และ output เป็น `dist` โดยไม่ใช้ Wrangler Workers config
 
+สำหรับสาขาทดสอบ Cloudflare รุ่นปัจจุบันใช้ `npx wrangler preview` โปรเจกต์จึงมี `previews: {}` ตาม [ข้อกำหนด Worker Previews](https://developers.cloudflare.com/workers/previews/configuration/) ส่วนนี้ใช้ไฟล์ static assets ของสาขานั้นและไม่ต้องมีฐานข้อมูลหรือ secret แยก
+
 ทดสอบจากเครื่องที่ลงชื่อเข้าใช้ Cloudflare แล้วด้วย `npm ci` และ `npx --yes wrangler@4 deploy` โดย Wrangler จะทดสอบและ build ก่อนอัปโหลดจริง
 
 เมื่อพักเกม เปลี่ยนแนวหน้าจอ หรือเปิดอุปกรณ์ระหว่างเข้าเกียร์ D/R ระบบจะค้างเบรกไว้ ให้ผู้เล่นปล่อยเบรกเองเมื่อพร้อมกลับมาขับ การมองกระจกและจุดอับแต่ละมุมต้องค้างอย่างน้อย 0.3 วินาที

@@ -6,9 +6,13 @@ import { createRig, localProjection, positionFeed, projectSurface, surfaces } fr
 import { createCockpit } from "./cockpit.js";
 import { softwareCabin } from "./software-cabin.js";
 import { frameMeter } from "./render-quality.js";
+import { cityMap } from "./city-map.js";
+import { createCanvasCity } from "./city-canvas.js";
 
 export async function createFallback(canvas) {
   const ctx = canvas.getContext("2d");
+  let mapId = "training", atmosphere = "daylight", city = null, disposed = false, weatherFrame = -Infinity;
+  const walkingCamera = new PerspectiveCamera(64, 1, 0.04, 1500);
   const pictures = await Promise.all(
     ["sky", "tree", "asphalt", "grass"].map(async (name) => {
       const i = new Image();
@@ -98,7 +102,12 @@ export async function createFallback(canvas) {
     [10, -32, 8.3],
     [-11, -58, 10],
   );
-  function paint(ctx, camera, vw, vh) {
+  function paint(ctx, camera, vw, vh, ownCar = null, time = 0) {
+    if (mapId === "bangkok") {
+      city ??= createCanvasCity(cityMap);
+      city.paint(ctx, camera, vw, vh, atmosphere, time, ownCar);
+      return;
+    }
     ctx.save();
     const e = camera.matrixWorld.elements,
       inverse = camera.matrixWorldInverse.elements,
@@ -189,10 +198,11 @@ export async function createFallback(canvas) {
     ];
     if (pedestrian) objects.push({ ...pedestrian, kind: "pedestrian" });
     if (traffic) objects.push({ ...traffic, kind: "sedan" });
+    if (ownCar) objects.push({ ...ownCar, kind: "sedan", ownCar: true });
     objects.forEach((o) => (o.p = toCamera([o.x, 0, o.z])));
     objects.sort((a, b) => b.p[2] - a.p[2]);
     for (const o of objects) {
-      if (o.p[2] < Math.max(camera.near, 0.4)) continue;
+      if (o.p[2] < (o.ownCar ? -2.3 : Math.max(camera.near, 0.4))) continue;
       const [xx, yy] = project(o.p),
         scale = focal / o.p[2];
       if (o.kind === "tree")
@@ -387,7 +397,21 @@ export async function createFallback(canvas) {
     stats: meter.stats,
     idle: meter.idle,
     needsFrame(time) {
-      return qualityDirty || time >= nextFeed;
+      return !disposed && (qualityDirty || time >= nextFeed ||
+        (mapId === "bangkok" && atmosphere === "rain" && time - weatherFrame > 0.08));
+    },
+    setMap(id) {
+      mapId = id === "bangkok" ? "bangkok" : "training";
+      rig.camera.far = mapId === "bangkok" ? 1500 : 450;
+      rig.camera.updateProjectionMatrix();
+      for (const feed of feeds) { feed.camera.far = rig.camera.far; feed.key = null; }
+      if (mapId === "bangkok") city ??= createCanvasCity(cityMap);
+      qualityDirty = true;
+    },
+    setAtmosphere(name) {
+      atmosphere = ["daylight", "sunset", "night", "rain"].includes(name) ? name : "daylight";
+      for (const feed of feeds) feed.key = null;
+      nextFeed = 0;
     },
     resize(viewWidth, viewHeight) {
       width = viewWidth;
@@ -402,8 +426,26 @@ export async function createFallback(canvas) {
       traffic = value;
       pedestrian = walker;
     },
-    render(car, view, time, force, head, sceneKey) {
+    render(car, view, time, force, head, sceneKey, options = {}) {
+      if (disposed) return null;
       if (qualityDirty) applyQuality();
+      weatherFrame = time;
+      if (options.walker) {
+        const walker = options.walker;
+        walkingCamera.position.set(walker.x, walker.height ?? 1.68, walker.z);
+        walkingCamera.rotation.set(walker.pitch || 0, -walker.yaw, 0, "YXZ");
+        if (walkingCamera.aspect !== width / height) {
+          walkingCamera.aspect = width / height;
+          walkingCamera.fov = Math.max(52, Math.min(78, 2 * Math.atan(Math.tan(51 * Math.PI / 180) / walkingCamera.aspect) * 180 / Math.PI));
+          walkingCamera.updateProjectionMatrix();
+        }
+        walkingCamera.updateMatrixWorld(true);
+        paint(ctx, walkingCamera, w, h, car, time);
+        nextFeed = Infinity;
+        for (const feed of feeds) feed.key = null;
+        qualityDirty = meter.sample(time, 1);
+        return null;
+      }
       rig.update(car, head, width / height);
       cabin.update(car, time);
       rig.vehicle.updateMatrixWorld(true);
@@ -424,18 +466,38 @@ export async function createFallback(canvas) {
           continue;
         }
         positionFeed(f.camera, f.name, rig);
-        paint(f.ctx, f.camera, f.img.width, f.img.height);
-        if (f.name !== "backup") calls += raster(f.ctx, f.img.width, f.img.height, f.camera);
+        paint(f.ctx, f.camera, f.img.width, f.img.height,
+          f.name === "left" || f.name === "right" ? car : null, time);
+        if (f.name === "rear") calls += raster(f.ctx, f.img.width, f.img.height, f.camera);
         f.texture.needsUpdate = true;
         f.last = time;
         f.key = sceneKey;
       }
       for (const f of feeds) f.mesh.visible = f.name !== "backup" || car.gear === "R";
       cabin.display.visible = true;
-      paint(ctx, rig.camera, w, h);
+      paint(ctx, rig.camera, w, h, null, time);
       calls += raster(ctx, w, h, rig.camera);
       qualityDirty = meter.sample(time, calls);
       return projection;
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      const geometry = new Set(), materials = new Set(), textures = new Set();
+      cabin.body.traverse(part => {
+        if (part.geometry) geometry.add(part.geometry);
+        for (const material of [].concat(part.material || [])) {
+          materials.add(material);
+          for (const value of Object.values(material)) if (value?.isTexture) textures.add(value);
+        }
+      });
+      for (const part of geometry) part.dispose();
+      for (const material of materials) material.dispose();
+      for (const texture of textures) texture.dispose();
+      for (const feed of feeds) { feed.texture.dispose(); feed.img.width = feed.img.height = 1; }
+      cabin.disposeMaterials();
+      city?.dispose();
+      canvas.width = canvas.height = 1;
     },
   };
 }

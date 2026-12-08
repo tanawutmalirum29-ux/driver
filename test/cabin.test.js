@@ -186,3 +186,18 @@ test("short stalls or idle scenes never trigger the automatic software renderer 
   for (let i = 1; i <= 52; i++) meter.sample(4 + i / 8, 70);
   assert.ok(meter.stats.slowAtMinimum >= 4000);
 });
+
+
+test("projected controls clip at the near plane and viewport without exposing their backs", () => {
+  const camera = new PerspectiveCamera(70, 1.6, 0.1, 100);
+  camera.updateMatrixWorld();
+  const projection = camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse);
+  const face = { centre: new Vector3(0, 0, -0.13), right: new Vector3(1, 0, 0),
+    vertical: new Vector3(0, Math.cos(0.8), Math.sin(0.8)), width: 0.3, height: 0.25 };
+  const clipped = projectSurface(face, projection);
+  assert.ok(clipped && clipped.length >= 3, "a partially visible control must remain interactive");
+  assert.ok(clipped.flat().every(n => Number.isFinite(n) && n >= 0 && n <= 1));
+  assert.equal(projectSurface({ ...face, right: face.right.clone().negate() }, projection), null);
+  assert.equal(projectSurface({ ...face, centre: new Vector3(0, 0, 1) }, projection), null);
+  assert.equal(projectSurface({ ...face, centre: new Vector3(100, 0, -1) }, projection), null);
+});

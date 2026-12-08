@@ -17,7 +17,8 @@ const toward = (value, target, amount) =>
   Math.sign(target - value) * Math.min(Math.abs(target - value), amount);
 
 export class Vehicle {
-  constructor(setup = {}) {
+  constructor(setup = {}, collision = canDrive) {
+    this.collision = collision;
     Object.assign(
       this,
       {
@@ -140,7 +141,7 @@ export class Vehicle {
     const x = this.x + Math.sin(middleYaw) * speed * dt;
     const z = this.z - Math.cos(middleYaw) * speed * dt;
     this.blocked = false;
-    if (speed !== 0 && !canDrive(x, z, this.yaw + yawChange)) {
+    if (speed !== 0 && !this.collision(x, z, this.yaw + yawChange)) {
       this.blocked = true;
       speed = 0;
     } else {

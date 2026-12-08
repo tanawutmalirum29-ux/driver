@@ -1,0 +1,134 @@
+.city-hud { position:absolute; z-index:7; left:14px; top:54px; display:flex; flex-direction:column; gap:3px; pointer-events:none; max-width:52%; text-shadow:0 1px 6px #14212f; }
+.city-hud small { color:#d7e6e6; font-size:10px; letter-spacing:.12em; }
+.city-hud strong { font-size:17px; color:#fff; }
+.city-hud span { font-size:11px; color:#f0ded0; }
+.city-map-mini { position:absolute; z-index:8; left:14px; bottom:49px; width:116px; padding:4px; background:#14232cd9; border:1px solid #d4e0de55; border-radius:13px; box-shadow:0 6px 20px #0e1c2944; overflow:hidden; }
+.viewport .city-map-mini canvas { position:static; inset:auto; display:block; width:100%; height:auto; aspect-ratio:1; border-radius:9px; }
+.city-map-mini span { display:block; font-size:10px; margin:4px 0 1px; }
+.explore-action { position:absolute; right:16px; bottom:14px; z-index:15; background:#152b35e8; color:#eaf6f5; border:1px solid #b8d8d477; border-radius:12px; padding:10px 15px; display:flex; align-items:center; gap:9px; box-shadow:0 4px 14px #17263144; font-weight:600; }
+.explore-action kbd { font-size:11px; }
+.walk-car-distance { position:absolute; top:55px; right:18px; z-index:8; font-size:12px; border-radius:9px; background:#152b35d9; padding:7px 10px; }
+.walk-help { display:none; }
+.walking .walk-help { display:block; color:#b6c6cc; font-size:12px; padding:10px 12px; text-align:center; }
+.walk-controls { display:none; }
+.walking #seat, .walking #leave-view, .walking #inspect-tools, .walking .mirror-trigger, .walking .cockpit-equip, .walking .touch-controls, .walking .touch-gearbar, .walking .telemetry { display:none !important; }
+.walking .viewport { min-height:350px; }
+.walking .view-footer { pointer-events:none; }
+.on-foot .controls-panel, .on-foot .vehicle-panel { display:none; }
+.walk-pad { display:grid; grid-template-columns:repeat(3, 48px); grid-template-rows:repeat(2, 45px); gap:5px; }
+.walk-pad button, .walk-run { background:#26373c; border:1px solid #4f656c; border-radius:11px; touch-action:none; font-weight:bold; font-size:20px; }
+.walk-pad button.pressed, .walk-run.pressed { background:#2e6c65; border-color:#84d9c6; }
+.walk-pad [data-hold="walk-forward"] { grid-column:2; }
+.walk-pad [data-hold="walk-left"] { grid-column:1; grid-row:2; }
+.walk-pad [data-hold="walk-backward"] { grid-column:2; grid-row:2; }
+.walk-pad [data-hold="walk-right"] { grid-column:3; grid-row:2; }
+.walk-run { width:75px; height:64px; font-size:13px; }
+.walk-controls p { color:#b4c5c7; font-size:11px; text-align:center; max-width:180px; margin:0; }
+.city-intro { padding:23px 22px 18px; background:linear-gradient(130deg,#253f42,#202b30); }
+.city-intro h2 { margin:7px 0; font-size:29px; }
+.city-intro p { color:#b8ccce; font-size:13px; margin:0 0 15px; line-height:1.7; }
+.city-time { font-size:11px; padding:6px 9px; border:1px solid #4a6b6c; border-radius:7px; color:#efd0a9; }
+.city-objective { display:flex; flex-direction:column; gap:7px; padding:20px 22px; border-bottom:1px solid var(--edge); }
+.city-objective small { color:#8fc9c2; font-size:11px; }
+.city-objective strong { font-size:15px; }
+.city-objective span { color:#b3c1c3; font-size:12px; }
+.city-help { padding:10px 22px; color:#b5bfc1; font-size:12px; line-height:1.7; }
+.city-help kbd { margin-right:6px; }
+.city-panel-actions { display:flex; flex-direction:column; gap:9px; padding:10px 22px 22px; }
+.city-panel-actions button { justify-content:center; }
+.secondary { border:1px solid #52666b; background:#29373c; color:#e5f1ed; border-radius:8px; padding:11px 15px; font-size:13px; }
+#dialog.city-dialog { width:min(1000px,96vw); max-width:1000px; }
+.city-dialog .dialog-inner { padding:22px; }
+.city-atlas { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(230px,1fr); gap:20px; }
+.atlas-map { min-width:0; }
+.atlas-map svg { width:100%; max-height:370px; border:1px solid #39515b; border-radius:13px; overflow:hidden; }
+.district-pin circle { fill:#304c51; stroke:#b2cdca; stroke-width:5; }
+.district-pin.active circle { fill:#ed9b68; stroke:#fff1d5; }
+.district-pin text { fill:#fff; font:bold 30px sans-serif; }
+.district-pin .district-map-label { font:30px NotoThai,sans-serif; fill:#e5efec; paint-order:stroke; stroke:#1a3035; stroke-width:8; stroke-linejoin:round; }
+.atlas-legend { display:flex; justify-content:space-between; gap:6px; color:#acbfbe; font-size:10px; margin:8px 0; }
+.atlas-legend i { display:inline-block; width:7px; height:7px; background:#f68b55; border-radius:50%; margin-right:5px; }
+.atlas-note { color:#97afb3; font-size:11px; line-height:1.6; margin:9px 0; }
+.atlas-options h3 { margin:0 0 9px; font-size:13px; color:#c7d8d7; }
+.district-list { display:grid; grid-template-columns:1fr; gap:5px; max-height:370px; overflow:auto; }
+.district-option { display:flex; align-items:center; gap:11px; text-align:left; border:1px solid #34454b; border-radius:8px; background:#202d33; padding:9px 11px; }
+.district-option b { font-size:12px; color:#93acae; }
+.district-option span { display:flex; flex-direction:column; gap:2px; }
+.district-option strong { font-size:13px; }
+.district-option small { font-size:10px; color:#a8b9bd; }
+.district-option.selected { border-color:#dc9e70; background:#38372f; }
+.district-option.selected b { color:#e9bc96; }
+.atmosphere-picker { display:grid; grid-template-columns:repeat(4,1fr); gap:9px; margin:17px 0; }
+.atmosphere-picker button { display:flex; flex-direction:column; text-align:left; gap:3px; padding:11px 13px; background:#243238; border:1px solid #3d5359; border-radius:10px; }
+.atmosphere-picker button.selected { border-color:#70beb0; background:#25413f; }
+.atmosphere-picker span { color:#b3d6cd; font-size:10px; letter-spacing:.06em; }
+.atmosphere-picker strong { font-size:14px; }
+.atmosphere-picker small { color:#b1c0c2; font-size:10px; }
+.atlas-actions { display:flex; align-items:center; justify-content:space-between; gap:10px; border-top:1px solid #39484d; padding-top:15px; }
+.atlas-actions > div { display:flex; gap:8px; }
+.atlas-actions .primary { font-size:13px; }
+.city-rain { position:absolute; inset:0; pointer-events:none; z-index:5; opacity:.3; background-image:repeating-linear-gradient(103deg, transparent 0 37px,#d3e7eb80 38px,transparent 39px 90px); background-size:180px 230px; animation:city-rain .5s linear infinite; mask-image:linear-gradient(transparent,#000 25%,transparent); }
+@keyframes city-rain { to { background-position:-35px 230px; } }
+@media(prefers-reduced-motion:reduce) { .city-rain { animation:none; } }
+@media(min-width:741px) { .city-mode .page-lead .title-block h1 { font-size:32px; } }
+.touch-layout .walking .walk-controls { display:flex; align-items:center; justify-content:space-between; gap:14px; padding:6px 20px; flex:none; }
+.touch-layout #screen-panel.walking { display:flex; }
+.touch-layout .walking .walk-help { display:none; }
+.touch-layout .walking .viewport { min-height:140px; flex:1 1 auto !important; aspect-ratio:auto !important; }
+.touch-layout .city-hud { top:43px; left:12px; }
+.touch-layout .city-hud strong { font-size:14px; }
+.touch-layout .city-hud small { font-size:9px; }
+.touch-layout .city-map-mini { width:95px; bottom:43px; left:10px; }
+.touch-layout .explore-action { bottom:8px; right:10px; padding:8px 11px; font-size:12px; min-height:40px; }
+.touch-layout .walk-car-distance { top:43px; font-size:10px; right:10px; }
+.touch-layout .mode-switch button { white-space:nowrap; }
+@media(orientation:landscape) {
+  .touch-layout .city-hud { top:calc(var(--hud-top, 8px) + 48px); left:132px; max-width:calc(100% - 260px); }
+  .touch-layout .city-map-mini { bottom:calc(var(--wheel-size) + 23px); }
+  .touch-layout .explore-action { bottom:112px; }
+  .touch-layout .walking .city-hud { top:calc(var(--hud-top, 8px) + 36px); left:12px; }
+  .touch-layout .walking .city-map-mini { bottom:14px; }
+  .touch-layout .walking .explore-action { bottom:14px; }
+}
+@media(max-width:600px) {
+  .city-dialog .dialog-inner { padding:14px; }
+  .city-atlas { grid-template-columns:1fr; gap:12px; }
+  .atlas-map svg { max-height:235px; }
+  .district-list { grid-template-columns:1fr 1fr; max-height:205px; }
+  .district-option { padding:8px; gap:6px; }
+  .district-option strong { font-size:12px; }
+  .district-option small { font-size:9px; }
+  .atmosphere-picker { gap:5px; }
+  .atmosphere-picker button { padding:8px 6px; }
+  .atmosphere-picker small { display:none; }
+  .atlas-actions { align-items:stretch; flex-direction:column; }
+  .atlas-actions > div { flex-direction:column; }
+  .atlas-actions .primary,.atlas-actions .secondary { justify-content:center; }
+  .touch-layout .nav-item span { display:none; }
+  .touch-layout .nav-item { width:40px; min-width:40px; padding:0; justify-content:center; }
+  .touch-layout .mode-switch button { padding:8px 9px; font-size:11px; gap:5px; }
+  .touch-layout .mode-switch button svg { width:13px; }
+  .touch-layout .page-lead .title-block { display:none; }
+  .touch-layout .page-lead { justify-content:center; }
+  .touch-layout .city-map-mini { width:83px; }
+}
+@media(orientation:landscape) and (max-height:620px) {
+  .touch-layout .walking .walk-controls { position:absolute; bottom:12px; left:14px; right:14px; padding:0; z-index:12; pointer-events:none; }
+  .walking .walk-controls > * { pointer-events:auto; }
+  .walking .walk-controls p { display:none; }
+  .touch-layout .walking .explore-action { bottom:93px; }
+  .touch-layout .walking .city-map-mini { bottom:126px; width:73px; }
+  .touch-layout .walking .city-hud { top:43px; }
+  .touch-layout .walking .field-coach { display:none; }
+  .touch-layout .walking .view-footer { display:none; }
+  .touch-layout .walking .viewport { height:100% !important; }
+  .touch-layout .city-map-mini { width:73px; }
+  .touch-layout .city-hud span { display:none; }
+  .touch-layout .city-hud strong { font-size:12px; }
+}
+@media(orientation:landscape) and (min-aspect-ratio:19/10) and (max-height:620px) {
+  .touch-layout .city-map-mini { bottom:14px; }
+  .touch-layout .explore-action { bottom:14px; }
+  .touch-layout .walking .city-map-mini { bottom:126px; }
+  .touch-layout .walking .explore-action { bottom:93px; }
+}

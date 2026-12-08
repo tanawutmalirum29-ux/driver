@@ -1,4 +1,4 @@
-import { Group, MathUtils, Matrix4, PerspectiveCamera, Quaternion, Vector3 } from "three";
+import { Group, MathUtils, Matrix4, PerspectiveCamera, Quaternion, Vector3, Vector4 } from "three";
 
 export const clamp = MathUtils.clamp;
 const rad = MathUtils.degToRad;
@@ -189,31 +189,37 @@ export function positionFeed(camera, name, rig) {
   camera.matrixWorldAutoUpdate = false;
 }
 
-export function projectSurface(surface, camera) {
+// Clip the face in homogeneous space before the perspective divide. A control
+// crossing the near plane or an edge remains attached to its visible surface,
+// without enormous off-screen DOM hit targets or buttons on a back-facing face.
+export function projectSurface(surface, projection) {
   const { centre, right, vertical, width, height } = surface;
-  const points = [];
-  for (const [x, y] of [
-    [-1, 1],
-    [1, 1],
-    [1, -1],
-    [-1, -1],
-  ]) {
-    const p = centre
-      .clone()
-      .addScaledVector(right, (x * width) / 2)
-      .addScaledVector(vertical, (y * height) / 2);
-    p.applyMatrix4(camera); // vehicle-local to homogeneous clip space, including perspective division
-    if (!Number.isFinite(p.x + p.y) || p.z < -1 || p.z > 1) return null;
-    points.push([(p.x + 1) / 2, (1 - p.y) / 2]);
+  let polygon = [[-1, 1], [1, 1], [1, -1], [-1, -1]].map(([x, y]) => {
+    const p = centre.clone().addScaledVector(right, x * width / 2)
+      .addScaledVector(vertical, y * height / 2);
+    return new Vector4(p.x, p.y, p.z, 1).applyMatrix4(projection);
+  });
+  const planes = [p => p.z + p.w, p => p.w - p.z,
+    p => p.x + p.w, p => p.w - p.x, p => p.y + p.w, p => p.w - p.y];
+  for (const distance of planes) {
+    if (polygon.length < 3) return null;
+    const clipped = [];
+    for (let i = 0; i < polygon.length; i++) {
+      const a = polygon[i], b = polygon[(i + 1) % polygon.length];
+      const da = distance(a), db = distance(b);
+      if (da >= 0) clipped.push(a);
+      if ((da >= 0) !== (db >= 0)) clipped.push(a.clone().lerp(b, da / (da - db)));
+    }
+    polygon = clipped;
   }
-  if (
-    points.every((p) => p[0] < 0) ||
-    points.every((p) => p[0] > 1) ||
-    points.every((p) => p[1] < 0) ||
-    points.every((p) => p[1] > 1)
-  )
-    return null;
-  return points;
+  if (polygon.length < 3 || polygon.some(p => !Number.isFinite(p.w) || p.w <= 0)) return null;
+  const ndc = polygon.map(p => [p.x / p.w, p.y / p.w]);
+  const winding = ndc.reduce((sum, a, i) => {
+    const b = ndc[(i + 1) % ndc.length];
+    return sum + a[0] * b[1] - b[0] * a[1];
+  }, 0);
+  if (!Number.isFinite(winding) || winding >= -1e-10) return null;
+  return ndc.map(([x, y]) => [clamp((x + 1) / 2, 0, 1), clamp((1 - y) / 2, 0, 1)]);
 }
 
 function face(centre, width, height, tilt) {

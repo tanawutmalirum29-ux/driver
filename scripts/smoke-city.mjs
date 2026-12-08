@@ -1,0 +1,339 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { readFile, mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { chromium, webkit } from "playwright";
+import { cityMap } from "../src/city-map.js";
+
+const remote = process.env.DRIVELAB_URL;
+const evidence = process.env.DRIVELAB_CITY_EVIDENCE;
+const url = (remote || "http://127.0.0.1:4174").replace(/\/$/, "");
+const version = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).version;
+const server = remote ? null : spawn(process.execPath, [
+  "node_modules/vite/bin/vite.js", "preview", "--host", "127.0.0.1", "--port", "4174", "--strictPort",
+], { stdio: "inherit" });
+if (evidence) await mkdir(evidence, { recursive: true });
+
+async function waitForServer() {
+  for (let attempt = 0; attempt < (remote ? 40 : 100); attempt++) {
+    if (server && server.exitCode !== null) throw new Error("City preview server exited before startup");
+    try {
+      const response = await fetch(url + "/version.json?probe=" + Date.now(), {
+        cache: "no-store", signal: AbortSignal.timeout(5000),
+      });
+      if (response.ok && (await response.json()).version === version) return;
+    } catch {}
+    await new Promise(resolve => setTimeout(resolve, remote ? 5000 : 200));
+  }
+  throw new Error(`Version ${version} was not available at ${url}`);
+}
+
+async function playerMode(page, mode) {
+  await page.waitForFunction(mode => {
+    const d = document.querySelector("#viewport").dataset;
+    return d.playerMode === mode && (mode !== "walking" ||
+      Math.hypot(Number(d.walkerX) - Number(d.carX), Number(d.walkerZ) - Number(d.carZ)) > 1.1);
+  }, mode);
+}
+async function state(page) {
+  return page.locator("#viewport").evaluate(el => {
+    const d = el.dataset;
+    return {
+      map: d.map, mode: d.playerMode, renderer: d.renderer, atmosphere: d.atmosphere,
+      car: { x: +d.carX, z: +d.carZ, yaw: +d.carYaw },
+      walker: { x: +d.walkerX, z: +d.walkerZ, yaw: +d.walkerYaw, pitch: +d.walkerPitch },
+    };
+  });
+}
+const gap = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+const difference = (a, b) => a.reduce((total, value, i) => total + Math.abs(value - b[i]), 0) / a.length;
+
+async function sampleScene(page, file) {
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const png = await page.locator("#viewport").screenshot();
+  if (file && evidence) await writeFile(join(evidence, file + ".png"), png);
+  return page.evaluate(async encoded => {
+    const image = new Image();
+    image.src = "data:image/png;base64," + encoded;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = 80; canvas.height = 48;
+    const ctx = canvas.getContext("2d");
+    // The road and buildings, without relying on a changing HUD label.
+    ctx.drawImage(image, image.width * 0.08, image.height * 0.14,
+      image.width * 0.84, image.height * 0.62, 0, 0, 80, 48);
+    return Array.from(ctx.getImageData(0, 0, 80, 48).data).filter((_, i) => i % 4 !== 3);
+  }, png.toString("base64"));
+}
+function assertRendered(pixels, label) {
+  const bins = new Set(pixels.map(value => Math.floor(value / 16)));
+  assert.ok(bins.size > 6 && Math.max(...pixels) - Math.min(...pixels) > 60,
+    label + " must show actual coloured scene detail, not a blank canvas");
+}
+
+async function waitDistance(page, point, distance, direction = "away") {
+  await page.waitForFunction(({ point, distance, direction }) => {
+    const d = document.querySelector("#viewport").dataset;
+    const current = Math.hypot(Number(d.walkerX) - point.x, Number(d.walkerZ) - point.z);
+    return direction === "away" ? current >= distance : current <= distance;
+  }, { point, distance, direction }, { timeout: 30000 });
+}
+
+async function openMap(page) {
+  await page.locator(".city-map-mini").click();
+  await page.locator(".city-dialog").waitFor();
+}
+async function startDistrict(page, district, touch = false) {
+  await openMap(page);
+  const before = (await state(page)).car;
+  await page.locator(`[data-select-district="${district.id}"]`).click();
+  assert.deepEqual((await state(page)).car, before, "Previewing a district must not relocate the vehicle");
+  const start = page.locator(`[data-start-district="${district.id}"]`);
+  if (touch) await start.tap(); else await start.click();
+  await playerMode(page, "driving");
+  await page.waitForFunction(({ x, z }) => {
+    const d = document.querySelector("#viewport").dataset;
+    return d.map === "bangkok" && Math.hypot(+d.carX - x, +d.carZ - z) < 0.1;
+  }, district);
+  await page.locator(".city-dialog").waitFor({ state: "hidden" });
+}
+
+async function walkingJourney(page, name) {
+  const car = (await state(page)).car;
+  assert.ok(Object.values(car).every(Number.isFinite), "Vehicle diagnostic coordinates are required");
+  await page.keyboard.press("f");
+  await playerMode(page, "walking");
+  const start = (await state(page)).walker;
+  assert.ok(Object.values(start).every(Number.isFinite), "Walking diagnostic coordinates are required");
+  const initial = await sampleScene(page, name + "-outside-car");
+  assertRendered(initial, "Walking view");
+  await page.keyboard.down("s");
+  try { await waitDistance(page, start, 2.9); }
+  finally { await page.keyboard.up("s"); }
+  assert.deepEqual((await state(page)).car, car, "Walking keys must never drive the parked vehicle");
+  const moved = await sampleScene(page, name + "-walking");
+  assert.ok(difference(initial, moved) > 1.5, "Walking must change the rendered world position");
+  await page.keyboard.press("f");
+  assert.equal((await state(page)).mode, "walking", "Cannot enter a car from too far away");
+  await page.keyboard.down("w");
+  try { await waitDistance(page, start, 0.6, "toward"); }
+  finally { await page.keyboard.up("w"); }
+  await page.keyboard.press("f");
+  await playerMode(page, "driving");
+  assert.deepEqual((await state(page)).car, car, "Re-entry keeps the same parked vehicle pose");
+  await page.keyboard.press("b");
+  await page.keyboard.down("s");
+  await page.keyboard.press("4");
+  await page.keyboard.press("h");
+  await page.keyboard.up("s");
+  await page.keyboard.down("w");
+  try {
+    await page.waitForFunction(() => Number(document.querySelector("#speed").textContent) > 2);
+    await page.keyboard.press("f");
+    assert.equal((await state(page)).mode, "driving", "Exiting a moving car must be rejected");
+  } finally { await page.keyboard.up("w"); }
+  await page.keyboard.down("s");
+  await page.waitForFunction(() => Number(document.querySelector("#speed").textContent) === 0);
+  await page.keyboard.press("1");
+  await page.keyboard.press("h");
+  await page.keyboard.up("s");
+}
+
+async function inspectMapAndAtmosphere(page, name) {
+  assert.ok(cityMap.districts.length >= 4, "The city needs several real destinations");
+  // Visit geographical extremes, which catches a renderer or collider still
+  // constrained to the tiny original training course.
+  const starts = [...new Map([
+    cityMap.districts.reduce((a, b) => a.x < b.x ? a : b),
+    cityMap.districts.reduce((a, b) => a.x > b.x ? a : b),
+    cityMap.districts.reduce((a, b) => a.z < b.z ? a : b),
+  ].map(d => [d.id, d])).values()];
+  for (const district of starts) {
+    console.log(name + ": checking district " + district.id);
+    await startDistrict(page, district);
+    assertRendered(await sampleScene(page, name + "-" + district.id), district.name);
+    await page.locator("#explore-action").click();
+    await playerMode(page, "walking");
+    await page.locator("#explore-action").click();
+    await playerMode(page, "driving");
+  }
+  const parked = (await state(page)).car;
+  let daylight;
+  for (const atmosphere of ["daylight", "sunset", "night", "rain"]) {
+    console.log(name + ": checking atmosphere " + atmosphere);
+    await openMap(page);
+    await page.locator(`#dialog [data-atmosphere="${atmosphere}"]`).click();
+    await page.waitForFunction(value => document.querySelector("#viewport").dataset.atmosphere === value, atmosphere);
+    await page.locator("#dialog [data-act=close]").click();
+    const pixels = await sampleScene(page, name + "-" + atmosphere);
+    assertRendered(pixels, atmosphere + " view");
+    if (atmosphere === "daylight") daylight = pixels;
+    if (atmosphere === "night") assert.ok(difference(daylight, pixels) > 4,
+      "Atmosphere selection must change rendered lighting");
+    assert.deepEqual((await state(page)).car, parked, "Changing weather must not reset the car");
+  }
+  await page.keyboard.press("f");
+  await playerMode(page, "walking");
+  const another = cityMap.districts.find(d => gap(d, parked) > 20);
+  assert.ok(another);
+  await startDistrict(page, another);
+  assert.equal((await state(page)).mode, "driving", "Travel to a district resets walking mode safely");
+}
+
+async function pointer(page, selector, type, id) {
+  const element = page.locator(selector);
+  const rect = await element.boundingBox();
+  assert.ok(rect, "Missing visible touch target " + selector);
+  if (type === "pointerdown" && await page.locator("#pause-veil").isHidden()) {
+    const reachable = await page.evaluate(({ selector, x, y }) => {
+      const target = document.querySelector(selector);
+      const hit = document.elementFromPoint(x, y);
+      return hit === target || target.contains(hit);
+    }, { selector, x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
+    assert.ok(reachable, "Walking control is obscured by another element: " + selector);
+  }
+  await element.dispatchEvent(type, {
+    pointerId: id, pointerType: "touch", isPrimary: true, button: 0,
+    buttons: type === "pointerdown" ? 1 : 0,
+    clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2,
+    bubbles: true, cancelable: true,
+  });
+}
+
+async function touchWalking(page, name) {
+  await page.locator("#explore-action").tap();
+  await playerMode(page, "walking");
+  assert.ok(await page.locator("#walk-controls").isVisible(), "Walking controls must be visible on touch devices");
+  const before = await state(page);
+  const backward = '#walk-controls [data-hold="walk-backward"]';
+  await pointer(page, backward, "pointerdown", 71);
+  try { await waitDistance(page, before.walker, 0.55); }
+  finally { await pointer(page, backward, "pointercancel", 71); }
+  const released = (await state(page)).walker;
+  // Release outside the control must stop motion even if a later touch arrives.
+  await page.waitForTimeout(220);
+  assert.ok(gap((await state(page)).walker, released) < 0.02, "Cancelled walking contact kept moving");
+  assert.deepEqual((await state(page)).car, before.car);
+  await page.locator("#explore-action").tap();
+  await playerMode(page, "driving");
+  await page.locator("#explore-action").tap();
+  await playerMode(page, "walking");
+  await page.keyboard.press("Escape");
+  await page.locator("#pause-veil").waitFor();
+  const paused = (await state(page)).walker;
+  await pointer(page, backward, "pointerdown", 73);
+  await page.waitForTimeout(180);
+  await pointer(page, backward, "pointerup", 73);
+  assert.ok(gap((await state(page)).walker, paused) < 0.01, "Walking must stop during pause");
+  await page.locator('#pause-veil [data-act="start"]').click();
+  await sampleScene(page, name + "-touch-walk");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+    "City UI overflows the touch viewport");
+}
+
+async function measureWalkingFrames(page, name) {
+  // Informational measurement, not a claim about physical iPad/phone GPUs.
+  if ((await state(page)).mode !== "walking") {
+    await page.keyboard.press("f");
+    await playerMode(page, "walking");
+  }
+  await page.keyboard.down("s");
+  let measured;
+  try {
+    measured = await page.evaluate(() => new Promise(resolve => {
+      const intervals = [];
+      let first, previous;
+      function frame(now) {
+        if (first === undefined) first = now;
+        if (previous !== undefined) intervals.push(now - previous);
+        previous = now;
+        if ((now - first >= 2000 && intervals.length >= 8) || now - first > 6000) {
+          intervals.sort((a, b) => a - b);
+          const mean = intervals.reduce((a, b) => a + b, 0) / intervals.length;
+          const canvas = document.querySelector("#world");
+          resolve({
+            renderer: document.querySelector("#viewport").dataset.renderer,
+            samples: intervals.length, animationFrameFps: +(1000 / mean).toFixed(1),
+            meanMs: +mean.toFixed(1), p95Ms: +intervals[Math.ceil(intervals.length * 0.95) - 1].toFixed(1),
+            width: canvas.width, height: canvas.height,
+          });
+        } else requestAnimationFrame(frame);
+      }
+      requestAnimationFrame(frame);
+    }));
+  } finally { await page.keyboard.up("s"); }
+  console.log(name + " animation-frame timing while walking: " + JSON.stringify(measured));
+  if (evidence) await writeFile(join(evidence, name + "-timing.json"), JSON.stringify(measured, null, 2));
+}
+
+async function runCase(name, engine, viewport, { touch = false, canvas = false, full = false } = {}) {
+  const browser = await engine.launch(engine === chromium ? {
+    args: canvas ? ["--disable-webgl"] : ["--enable-unsafe-swiftshader"],
+  } : {});
+  let page;
+  const errors = [], failures = [];
+  try {
+    page = await browser.newPage({ viewport, hasTouch: touch, isMobile: touch });
+    page.setDefaultTimeout(20000);
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("requestfailed", request => {
+      if (["script", "image"].includes(request.resourceType())) failures.push(request.url());
+    });
+    await page.goto(url + "/?diagnostics&graphics=" + (canvas ? "canvas" : "webgl") + "&v=" + version,
+      { waitUntil: "domcontentloaded", timeout: 60000 });
+    await page.locator("#viewport.scene-ready").waitFor({ timeout: 60000 });
+    const training = await sampleScene(page);
+    const city = page.locator('.mode-switch [data-mode="city"]');
+    if (touch) await city.tap(); else await city.click();
+    await page.waitForFunction(() => document.querySelector("#viewport").dataset.map === "bangkok");
+    await playerMode(page, "driving");
+    const actual = await state(page);
+    if (canvas) assert.equal(actual.renderer, "canvas");
+    if (name === "chromium") assert.equal(actual.renderer, "webgl");
+    const cityPixels = await sampleScene(page, name + "-city");
+    assertRendered(cityPixels, "Bangkok");
+    assert.ok(difference(training, cityPixels) > 2, "Selecting Bangkok must replace the training scenery");
+    const minimap = await page.locator("#city-minimap").evaluate(canvas => {
+      const bounds = canvas.getBoundingClientRect();
+      return {
+        w: canvas.width, h: canvas.height, displayWidth: bounds.width, displayHeight: bounds.height,
+        nonempty: canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data.some(value => value !== 0),
+      };
+    });
+    assert.ok(minimap.w > 32 && minimap.h > 32 && minimap.nonempty, "The city minimap must be drawn");
+    assert.ok(minimap.displayHeight >= 60 && Math.abs(minimap.displayWidth / minimap.displayHeight - 1) < 0.1,
+      "The minimap must remain a visible square: " + JSON.stringify(minimap));
+    console.log(name + ": rendered city, testing walking controls");
+    if (touch) await touchWalking(page, name);
+    else await walkingJourney(page, name);
+    if (full) await inspectMapAndAtmosphere(page, name);
+    await measureWalkingFrames(page, name);
+    assert.deepEqual(errors, [], "Browser runtime errors");
+    assert.deepEqual(failures, [], "Failed application assets");
+    console.log(name + ": city scene, walking and vehicle interaction passed at " + url);
+  } catch (error) {
+    console.error(name + " failed: " + error.message);
+    console.error("Runtime errors: " + JSON.stringify(errors));
+    if (page && evidence) {
+      await page.screenshot({ path: join(evidence, name + "-failure.png"), timeout: 5000 }).catch(() => {});
+      const snapshot = await state(page).catch(() => null);
+      if (snapshot) await writeFile(join(evidence, name + "-failure-state.json"), JSON.stringify(snapshot, null, 2));
+    }
+    throw error;
+  } finally { await browser.close(); }
+}
+
+const cases = {
+  chromium: () => runCase("chromium", chromium, { width: 1280, height: 800 }, { full: true }),
+  canvas: () => runCase("canvas", chromium, { width: 1100, height: 780 }, { canvas: true, full: true }),
+  webkit: () => runCase("webkit", webkit, { width: 1366, height: 1024 }, { touch: true }),
+  portrait: () => runCase("portrait", chromium, { width: 390, height: 844 }, { touch: true }),
+  landscape: () => runCase("landscape", chromium, { width: 844, height: 390 }, { touch: true }),
+};
+try {
+  await waitForServer();
+  for (const name of process.argv.length > 2 ? process.argv.slice(2) : Object.keys(cases)) {
+    assert.ok(Object.hasOwn(cases, name), "Unknown city smoke case: " + name);
+    await cases[name]();
+  }
+} finally { server?.kill(); }

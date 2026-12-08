@@ -67,6 +67,8 @@ async function checkHeadLook(page, capture) {
   }
   await page.locator(".mode-switch [data-mode=lesson]").click();
   await straight(page);
+  // Compare the first presented frame of the new session with later views of that same car.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const vp = page.locator("#viewport"),
     monitor = page.locator("#dash-console");
   const b = await vp.boundingBox();

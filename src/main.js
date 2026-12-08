@@ -173,6 +173,7 @@ function resetSession(newMode = mode, newIndex = index) {
   $("#scene-message").classList.remove("show");
   updateView();
   updateUI(true);
+  updateDiagnostics();
   persist();
 }
 function setView(next) {
